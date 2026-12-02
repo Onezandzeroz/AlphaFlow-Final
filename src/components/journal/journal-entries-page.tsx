@@ -955,19 +955,6 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
         }
       />
 
-      {/* R3 fix — lille info-tekst under headeren der forklarer at bilagsnummer
-          og transaktionsnummer er det samme i AlphaFlow. Erhvervsstyrelsen
-          spørger "Hvor finder jeg Transaktionsnummer?" — svaret er: det er
-          bilagsnummeret, som tildeles automatisk ved bogføring og løber uendeligt. */}
-      <div className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/5 rounded-lg px-3 py-2">
-        <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#0d9488] dark:text-[#2dd4bf]" />
-        <span>
-          {isDanish
-            ? <>I AlphaFlow er <strong>bilagsnummer</strong> og <strong>transaktionsnummer</strong> det samme — én fortløbende nummerserie der løber uendeligt og tildeles automatisk ved bogføring (Bogføringsloven §14). Brug søgefeltet til at finde en bestemt postering via dens bilagsnummer.</>
-            : <>In AlphaFlow, the <strong>voucher number</strong> and <strong>transaction number</strong> are the same — one continuous, never-resetting sequence auto-assigned on posting (Bookkeeping Act §14). Use the search field to find a specific entry by its voucher number.</>}
-        </span>
-      </div>
-
       {/* Summary Stats */}
       {entries.length > 0 && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
