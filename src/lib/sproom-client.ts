@@ -554,11 +554,13 @@ const WEBHOOK_KEY_CACHE_TTL_MS = 60 * 60 * 1000;
  * `schemeId` field on OrganizationIdentifier.
  */
 export const SPROOM_DK_SCHEMES = {
-  CVR: 'DK:CVR', // Danish Central Business Register (8-digit)
-  DIGST: 'DK:DIGST', // DIGST organization
-  ERST: 'DK:ERST', // Danish Business Authority (Erhvervsstyrelsen) — VAT prefix
-  P: 'DK:P', // Danish P-number (production unit)
-  SE: 'DK:SE', // Danish SE number
+  CVR: 'DK:CVR',
+  GLN: '0088',     // ISO 6523 ICD for GLN/EAN (Peppol); NemHandel uses 'DK:GLN'
+  GLN_NH: 'DK:GLN', // NemHandel-specific GLN scheme
+  DIGST: 'DK:DIGST',
+  ERST: 'DK:ERST',
+  P: 'DK:P',
+  SE: 'DK:SE',
 } as const;
 
 // ─── CLIENT CLASS ─────────────────────────────────────────────────

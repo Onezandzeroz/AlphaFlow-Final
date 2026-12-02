@@ -24,6 +24,19 @@ export const GET = withGuard(
           // Include the project relation so the UI can gray-out invoices
           // that don't belong to the active project when in project mode.
           project: { select: { id: true, name: true, color: true, code: true } },
+          // R9: include the linked contact's e-invoicing endpoint info so
+          // the send-e-invoice dialog can pick the correct routing scheme
+          // (CVR / GLN / SE / P-nummer) for preflight participant lookup
+          // and for the "missing endpoint" gate.
+          contact: {
+            select: {
+              id: true,
+              gln: true,
+              seNumber: true,
+              pNumber: true,
+              einvoiceEndpointScheme: true,
+            },
+          },
         },
       });
 

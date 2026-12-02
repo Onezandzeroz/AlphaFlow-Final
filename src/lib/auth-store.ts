@@ -7,6 +7,9 @@ export interface User {
   email: string;
   emailVerified?: boolean;
   businessName?: string | null;
+  initials?: string | null;
+  displayName?: string | null;
+  phone?: string | null;
   demoModeEnabled?: boolean;
   isDemoCompany?: boolean;
   isSuperDev?: boolean;

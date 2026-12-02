@@ -116,10 +116,18 @@ export interface OIOUBLInvoiceData {
      * CVR, 'DK:DIGST' for Digitalstyrelsen B2G test receiver).
      * Defaults to '0184' (Danish CVR) if not set. Used in
      * <cbc:EndpointID schemeID="..."> and <cac:PartyIdentification>.
-     * NOTE: For OIOUBL format, this is overridden to 'DK:CVR' (the
-     * OIOUBL-standard scheme ID for Danish CVR).
+     * NOTE: For OIOUBL format, this is honored when set; otherwise
+     * 'DK:CVR' (the OIOUBL-standard scheme ID for Danish CVR).
      */
     endpointScheme?: string;
+    /**
+     * Optional explicit endpoint identifier value to use for the
+     * customer's EndpointID/PartyIdentification. When the endpoint
+     * scheme is NOT 'DK:CVR'/'0184' (e.g. GLN, SE, P-nummer), this
+     * should be set to the GLN/SE/P value — NOT the CVR. When unset,
+     * falls back to `id` (which is normally the CVR).
+     */
+    endpointId?: string;
     name: string;
     streetAddress?: string;
     city?: string;
@@ -645,15 +653,55 @@ export function generateOIOUBL(data: OIOUBLInvoiceData): string {
   const supplierVatDk = isPeppolBis
     ? (data.supplier.vatNumber || '')
     : (ensureDkPrefix(data.supplier.vatNumber) || ensureDkPrefix(data.supplier.id) || '');
+
+  // Customer endpoint identifier — derive from the scheme:
+  //   • DK:CVR / 0184  → use the CVR (DK-prefixed for OIOUBL, bare for Peppol)
+  //   • DK:GLN / 0088  → use the GLN/EAN value (endpointId)
+  //   • DK:SE / 9901   → use the SE number (endpointId)
+  //   • DK:P  / 9904   → use the P-nummer (endpointId)
+  // The caller passes the non-CVR identifier via `data.customer.endpointId`.
+  // When unset, we fall back to `data.customer.id` (CVR) with DK-prefixing
+  // applied for OIOUBL.
+  const customerIsCvrScheme = !data.customer.endpointScheme
+    || data.customer.endpointScheme === 'DK:CVR'
+    || data.customer.endpointScheme === '0184';
+  const customerRawId = customerIsCvrScheme
+    ? (data.customer.id || '')
+    : (data.customer.endpointId || data.customer.id || '');
   const customerIdDk = isPeppolBis
-    ? data.customer.id
-    : (ensureDkPrefix(data.customer.id) || data.customer.id);
+    ? customerRawId
+    : (customerIsCvrScheme
+        ? (ensureDkPrefix(customerRawId) || customerRawId)
+        : customerRawId);
 
   // EndpointID + PartyIdentification scheme IDs:
-  //   OIOUBL   → 'DK:CVR'
-  //   PEPPOL_BIS → '0184' (ISO 6523 ICD for Danish CVR)
+  //   OIOUBL   → DK:* scheme (DK:CVR, DK:GLN, DK:SE, DK:P)
+  //   PEPPOL_BIS → ISO 6523 ICD code (0184, 0088, 9901, 9904)
+  // The caller may pass either form (DK:* or ICD); we normalize to the
+  // format-appropriate value below.
   const supplierEndpointScheme = isPeppolBis ? '0184' : 'DK:CVR';
-  const customerEndpointScheme = isPeppolBis ? (data.customer.endpointScheme || '0184') : 'DK:CVR';
+  const normalizeCustomerScheme = (scheme: string | undefined): string => {
+    if (!scheme) return isPeppolBis ? '0184' : 'DK:CVR';
+    // Map DK:* ↔ ICD codes based on the output format.
+    const dkToIcd: Record<string, string> = {
+      'DK:CVR': '0184',
+      'DK:GLN': '0088',
+      'DK:SE': '9901',
+      'DK:P': '9904',
+    };
+    const icdToDk: Record<string, string> = {
+      '0184': 'DK:CVR',
+      '0088': 'DK:GLN',
+      '9901': 'DK:SE',
+      '9904': 'DK:P',
+    };
+    if (isPeppolBis) {
+      return dkToIcd[scheme] ?? scheme; // already an ICD code, or unknown → pass through
+    } else {
+      return icdToDk[scheme] ?? scheme; // already a DK:* scheme, or unknown → pass through
+    }
+  };
+  const customerEndpointScheme = normalizeCustomerScheme(data.customer.endpointScheme);
 
   // PartyTaxScheme CompanyID scheme ID:
   //   OIOUBL → 'DK:SE'  (Danish SE/VAT identifier scheme)

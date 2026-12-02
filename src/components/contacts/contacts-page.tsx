@@ -87,6 +87,11 @@ interface Contact {
   id: string;
   name: string;
   cvrNumber: string | null;
+  // R9: E-invoicing endpoint identifiers (CVR / GLN / SE / P-nummer).
+  gln?: string | null;
+  seNumber?: string | null;
+  pNumber?: string | null;
+  einvoiceEndpointScheme?: string | null;
   email: string | null;
   phone: string | null;
   address: string | null;
@@ -104,6 +109,13 @@ type ContactTypeFilter = 'ALL' | 'CUSTOMER' | 'SUPPLIER' | 'BOTH';
 interface ContactFormData {
   name: string;
   cvrNumber: string;
+  // R9: E-invoicing endpoint identifiers — a contact may be reachable via
+  // CVR, GLN/EAN, SE, or P-nummer. The endpointScheme field determines
+  // which identifier AlphaFlow uses for routing when sending e-invoices.
+  gln: string;
+  seNumber: string;
+  pNumber: string;
+  einvoiceEndpointScheme: string; // '' | 'DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P'
   email: string;
   phone: string;
   address: string;
@@ -117,6 +129,10 @@ interface ContactFormData {
 const EMPTY_FORM: ContactFormData = {
   name: '',
   cvrNumber: '',
+  gln: '',
+  seNumber: '',
+  pNumber: '',
+  einvoiceEndpointScheme: '',
   email: '',
   phone: '',
   address: '',
@@ -260,6 +276,10 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
     isFormOpen &&
     (formData.name !== '' ||
       formData.cvrNumber !== '' ||
+      formData.gln !== '' ||
+      formData.seNumber !== '' ||
+      formData.pNumber !== '' ||
+      formData.einvoiceEndpointScheme !== '' ||
       formData.email !== '' ||
       formData.phone !== '' ||
       formData.address !== '' ||
@@ -364,6 +384,10 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
           | {
               name?: unknown;
               cvrNumber?: unknown;
+              gln?: unknown;
+              seNumber?: unknown;
+              pNumber?: unknown;
+              einvoiceEndpointScheme?: unknown;
               email?: unknown;
               phone?: unknown;
               address?: unknown;
@@ -378,6 +402,11 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
           setFormData({
             name: typeof d.name === 'string' ? d.name : '',
             cvrNumber: typeof d.cvrNumber === 'string' ? d.cvrNumber : '',
+            gln: typeof d.gln === 'string' ? d.gln : '',
+            seNumber: typeof d.seNumber === 'string' ? d.seNumber : '',
+            pNumber: typeof d.pNumber === 'string' ? d.pNumber : '',
+            einvoiceEndpointScheme:
+              typeof d.einvoiceEndpointScheme === 'string' ? d.einvoiceEndpointScheme : '',
             email: typeof d.email === 'string' ? d.email : '',
             phone: typeof d.phone === 'string' ? d.phone : '',
             address: typeof d.address === 'string' ? d.address : '',
@@ -408,6 +437,10 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
           | {
               name?: unknown;
               cvrNumber?: unknown;
+              gln?: unknown;
+              seNumber?: unknown;
+              pNumber?: unknown;
+              einvoiceEndpointScheme?: unknown;
               email?: unknown;
               phone?: unknown;
               address?: unknown;
@@ -422,6 +455,13 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
           setFormData({
             name: typeof d.name === 'string' ? d.name : contact.name,
             cvrNumber: typeof d.cvrNumber === 'string' ? d.cvrNumber : (contact.cvrNumber || ''),
+            gln: typeof d.gln === 'string' ? d.gln : (contact.gln || ''),
+            seNumber: typeof d.seNumber === 'string' ? d.seNumber : (contact.seNumber || ''),
+            pNumber: typeof d.pNumber === 'string' ? d.pNumber : (contact.pNumber || ''),
+            einvoiceEndpointScheme:
+              typeof d.einvoiceEndpointScheme === 'string'
+                ? d.einvoiceEndpointScheme
+                : (contact.einvoiceEndpointScheme || ''),
             email: typeof d.email === 'string' ? d.email : (contact.email || ''),
             phone: typeof d.phone === 'string' ? d.phone : (contact.phone || ''),
             address: typeof d.address === 'string' ? d.address : (contact.address || ''),
@@ -435,6 +475,10 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
           setFormData({
             name: contact.name,
             cvrNumber: contact.cvrNumber || '',
+            gln: contact.gln || '',
+            seNumber: contact.seNumber || '',
+            pNumber: contact.pNumber || '',
+            einvoiceEndpointScheme: contact.einvoiceEndpointScheme || '',
             email: contact.email || '',
             phone: contact.phone || '',
             address: contact.address || '',
@@ -463,6 +507,13 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
       const body = {
         name: formData.name.trim(),
         cvrNumber: formData.cvrNumber.trim() || undefined,
+        // R9: forward all 4 e-invoicing endpoint identifiers + the
+        // preferred scheme so the contact API persists them on the
+        // Contact record.
+        gln: formData.gln.trim() || undefined,
+        seNumber: formData.seNumber.trim() || undefined,
+        pNumber: formData.pNumber.trim() || undefined,
+        einvoiceEndpointScheme: formData.einvoiceEndpointScheme || undefined,
         email: formData.email.trim() || undefined,
         phone: formData.phone.trim() || undefined,
         address: formData.address.trim() || undefined,
@@ -1145,6 +1196,10 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
                     setFormData({
                       name: editingContact.name,
                       cvrNumber: editingContact.cvrNumber || '',
+                      gln: editingContact.gln || '',
+                      seNumber: editingContact.seNumber || '',
+                      pNumber: editingContact.pNumber || '',
+                      einvoiceEndpointScheme: editingContact.einvoiceEndpointScheme || '',
                       email: editingContact.email || '',
                       phone: editingContact.phone || '',
                       address: editingContact.address || '',
@@ -1272,6 +1327,108 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
                     }));
                   }}
                 />
+              </div>
+            </div>
+
+            {/* ── R9: E-faktura endpoint identifiers ──────────────────
+                Erhvervsstyrelsen requires AlphaFlow to support all 4
+                endpoint types (CVR, GLN/EAN, SE, P-nummer) for both
+                sending and receiving. The "Foretrukket endpoint" select
+                determines which identifier AlphaFlow uses for routing
+                when sending an e-invoice to this contact. */}
+            <div className="rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] p-3 space-y-3">
+              <div className="flex items-center gap-2">
+                <FileText className="h-3.5 w-3.5 text-[#0d9488]" />
+                <span className="text-xs font-medium text-gray-700 dark:text-gray-300 uppercase tracking-wide">
+                  {isDanish ? 'E-faktura endpoint' : 'E-invoice endpoint'}
+                </span>
+              </div>
+
+              {/* Preferred endpoint scheme selector */}
+              <div className="space-y-1.5">
+                <Label htmlFor="contact-endpoint-scheme" className="text-xs">
+                  {isDanish ? 'Foretrukket endpoint' : 'Preferred endpoint'}
+                </Label>
+                <Select
+                  value={formData.einvoiceEndpointScheme || 'AUTO'}
+                  onValueChange={(val) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      // 'AUTO' maps to no preference (empty string) — the
+                      // backend falls back to CVR when endpointScheme is null.
+                      einvoiceEndpointScheme: val === 'AUTO' ? '' : val,
+                    }))
+                  }
+                >
+                  <SelectTrigger id="contact-endpoint-scheme" className="bg-white dark:bg-white/5 h-9">
+                    <SelectValue
+                      placeholder={isDanish ? 'Auto (CVR)' : 'Auto (CVR)'}
+                    />
+                  </SelectTrigger>
+                  <SelectContent className="bg-white dark:bg-[#1a1f1e]">
+                    <SelectItem value="AUTO">
+                      {isDanish ? 'Auto (CVR hvis angivet)' : 'Auto (CVR if set)'}
+                    </SelectItem>
+                    <SelectItem value="DK:CVR">CVR (DK:CVR)</SelectItem>
+                    <SelectItem value="DK:GLN">GLN / EAN (DK:GLN)</SelectItem>
+                    <SelectItem value="DK:SE">SE-nummer (DK:SE)</SelectItem>
+                    <SelectItem value="DK:P">P-nummer (DK:P)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* GLN / EAN */}
+              <div className="space-y-1.5">
+                <Label htmlFor="contact-gln" className="text-xs">
+                  {isDanish ? 'GLN / EAN-nr.' : 'GLN / EAN number'}{' '}
+                  <span className="text-gray-400">({isDanish ? '13 cifre' : '13 digits'})</span>
+                </Label>
+                <Input
+                  id="contact-gln"
+                  name="gln"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={formData.gln}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, gln: e.target.value }))}
+                  placeholder={isDanish ? 'fx 5790000000001' : 'e.g. 5790000000001'}
+                  className="bg-white dark:bg-white/5 h-9"
+                />
+              </div>
+
+              {/* SE number + P-nummer (two columns on sm+) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="contact-se" className="text-xs">
+                    {isDanish ? 'SE-nr.' : 'SE number'}{' '}
+                    <span className="text-gray-400">({isDanish ? '8 cifre' : '8 digits'})</span>
+                  </Label>
+                  <Input
+                    id="contact-se"
+                    name="seNumber"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={formData.seNumber}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, seNumber: e.target.value }))}
+                    placeholder={isDanish ? 'fx 12345678' : 'e.g. 12345678'}
+                    className="bg-white dark:bg-white/5 h-9"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="contact-pnumber" className="text-xs">
+                    {isDanish ? 'P-nr.' : 'P-nummer'}{' '}
+                    <span className="text-gray-400">({isDanish ? '10 cifre' : '10 digits'})</span>
+                  </Label>
+                  <Input
+                    id="contact-pnumber"
+                    name="pNumber"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={formData.pNumber}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, pNumber: e.target.value }))}
+                    placeholder={isDanish ? 'fx 1020340506' : 'e.g. 1020340506'}
+                    className="bg-white dark:bg-white/5 h-9"
+                  />
+                </div>
               </div>
             </div>
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User } from '@/lib/auth-store';
 import { useTranslation } from '@/lib/use-translation';
 import { translateSystemReason } from '@/lib/system-reason-i18n';
@@ -131,6 +131,12 @@ interface JournalLineInput {
 
 type StatusFilter = 'ALL' | 'DRAFT' | 'POSTED' | 'CANCELLED';
 
+// Supported currencies for the manual journal entry form. Mirrors the
+// transaction (purchase) form — kept in sync so users see the same picker
+// everywhere. DKK is the base currency; everything else requires an
+// exchange rate (auto-fetched from the ECB endpoint).
+const CURRENCIES = ['DKK', 'EUR', 'USD', 'GBP', 'SEK', 'NOK'] as const;
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 let lineKeyCounter = 0;
@@ -237,6 +243,42 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
   const [formReference, setFormReference] = useState('');
   const [formLines, setFormLines] = useState<JournalLineInput[]>([createEmptyLine()]);
   const [formProjectId, setFormProjectId] = useState<string | null>(null);
+
+  // ─── Foreign currency on the journal entry form ───
+  // Mirrors the transaction (purchase) form: a currency picker + an
+  // auto-fetched exchange rate. DKK is the default and never carries a rate.
+  // For any other currency we hit /api/exchange-rate (ECB reference rates)
+  // and let the user override the prefilled value if needed.
+  const [formCurrency, setFormCurrency] = useState<string>('DKK');
+  const [formExchangeRate, setFormExchangeRate] = useState<string>('');
+  const [rateLoading, setRateLoading] = useState(false);
+  const [rateDate, setRateDate] = useState<string | null>(null);
+  // Tracks whether the user has manually edited the exchange rate field —
+  // once true, we stop overwriting their value when the auto-fetch resolves.
+  const exchangeRateManualRef = useRef(false);
+
+  const fetchExchangeRate = useCallback(async (fromCurrency: string) => {
+    setRateLoading(true);
+    exchangeRateManualRef.current = false;
+    try {
+      const res = await fetch(`/api/exchange-rate?from=${fromCurrency}&to=DKK`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.rate != null) {
+          setFormExchangeRate(String(Math.round(data.rate * 10000) / 10000));
+          setRateDate(data.date ?? null);
+        } else {
+          setFormExchangeRate('');
+          setRateDate(null);
+        }
+      }
+    } catch {
+      setFormExchangeRate('');
+      setRateDate(null);
+    } finally {
+      setRateLoading(false);
+    }
+  }, []);
 
   // ── Preview af næste bilagsnummer (GAP V-7 fix) ──
   // Vises readonly i formen så brugeren ved hvilket nummer deres bilag får
@@ -406,6 +448,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
             formReference?: unknown;
             formProjectId?: unknown;
             formLines?: unknown;
+            formCurrency?: unknown;
+            formExchangeRate?: unknown;
           }
         | undefined;
       const todayStr = new Date().toISOString().split('T')[0];
@@ -418,6 +462,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
             ? (d.formProjectId as string | null)
             : null
         );
+        // Currency draft restore — only valid currencies are accepted; default to DKK.
+        const draftCurrency =
+          typeof d.formCurrency === 'string' && (CURRENCIES as readonly string[]).includes(d.formCurrency)
+            ? d.formCurrency
+            : 'DKK';
+        setFormCurrency(draftCurrency);
+        setFormExchangeRate(
+          draftCurrency !== 'DKK' && typeof d.formExchangeRate === 'string'
+            ? d.formExchangeRate
+            : ''
+        );
+        setRateDate(null);
+        exchangeRateManualRef.current = false;
         if (Array.isArray(d.formLines) && d.formLines.length > 0) {
           // Regenerate stable _key per line (the persisted draft stripped them).
           setFormLines(
@@ -440,6 +497,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
         setFormReference('');
         setFormLines([createEmptyLine(), createEmptyLine()]);
         setFormProjectId(null);
+        setFormCurrency('DKK');
+        setFormExchangeRate('');
+        setRateDate(null);
+        exchangeRateManualRef.current = false;
       }
       setDialogOpen(true);
     });
@@ -463,6 +524,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     if (entry.lines.length < 2) {
       setFormLines((prev) => [...prev, createEmptyLine()]);
     }
+    // Currency on edit: prefill from the entry so the user sees what was saved.
+    const entryCurrency =
+      typeof entry.currency === 'string' && entry.currency
+        ? entry.currency
+        : 'DKK';
+    setFormCurrency(entryCurrency);
+    setFormExchangeRate(
+      entryCurrency !== 'DKK' && entry.exchangeRate != null
+        ? String(Number(entry.exchangeRate))
+        : ''
+    );
+    setRateDate(null);
+    exchangeRateManualRef.current = false;
     setDialogOpen(true);
   }, []);
 
@@ -470,6 +544,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     setDialogOpen(false);
     setEditingEntry(null);
     setFormProjectId(null);
+    setFormCurrency('DKK');
+    setFormExchangeRate('');
+    setRateDate(null);
+    exchangeRateManualRef.current = false;
   }, []);
 
   // ─── Draft persistence (input retention) ───
@@ -485,6 +563,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
       formDescription,
       formReference,
       formProjectId,
+      formCurrency,
+      formExchangeRate,
       // Strip the unstable _key before persisting — we regenerate keys on restore.
       formLines: formLines.map(({ _key: _k, ...rest }) => rest),
     },
@@ -501,6 +581,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     (formDescription.trim() !== '' ||
       formReference.trim() !== '' ||
       !!formProjectId ||
+      formCurrency !== 'DKK' ||
+      formExchangeRate.trim() !== '' ||
       formLines.some((l) => l.accountId || l.debit || l.credit || l.description));
   const journalGuard = useWarnOnUnsaved(isJournalDirty, {
     onConfirmDiscard: () => {
@@ -608,6 +690,18 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
 
       if (payloadLines.length < 2) return;
 
+      // Currency payload: always send `currency`. For DKK we omit exchangeRate
+      // (the backend clears it); for foreign currencies we send the numeric
+      // rate the user (or auto-fetch) provided. Empty/invalid rate is treated
+      // as "not provided" so the backend validation can surface a clear error.
+      const currencyPayload: Record<string, unknown> = { currency: formCurrency };
+      if (formCurrency !== 'DKK') {
+        const rateNum = parseFloat(formExchangeRate);
+        if (!isNaN(rateNum) && rateNum > 0) {
+          currencyPayload.exchangeRate = rateNum;
+        }
+      }
+
       if (editingEntry) {
         // Update existing DRAFT entry
         const response = await fetch(`/api/journal-entries/${editingEntry.id}`, {
@@ -618,6 +712,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
             reference: formReference || undefined,
             lines: payloadLines,
             status: asDraft ? undefined : 'POSTED',
+            ...currencyPayload,
           }),
         });
         if (!response.ok) {
@@ -636,6 +731,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
           description: formDescription,
           lines: payloadLines,
           status: asDraft ? 'DRAFT' : 'POSTED',
+          ...currencyPayload,
         };
         if (formReference.trim()) body.reference = formReference.trim();
 
@@ -665,7 +761,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     } finally {
       setDialogLoading(false);
     }
-  }, [editingEntry, formDate, formDescription, formReference, formLines, formProjectId, closeDialog, fetchEntries, handleMutationError, isDanish, clearJournalDraft]);
+  }, [editingEntry, formDate, formDescription, formReference, formLines, formProjectId, formCurrency, formExchangeRate, closeDialog, fetchEntries, handleMutationError, isDanish, clearJournalDraft]);
 
   // ─── Cancel Entry ──────────────────────────────────────────────────────
 
@@ -686,6 +782,43 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
       setIsCancelling(false);
     }
   }, [cancelTarget, cancelReason, fetchEntries]);
+
+  // ─── Reverse (modpostering) Entry ──────────────────────────────────────
+  // Per bogføringsloven §10-12 a POSTED entry cannot be deleted — it must be
+  // neutralised by a counter-entry (modpostering). The backend creates the
+  // counter-entry with swapped debit/credit + marks the original cancelled.
+
+  const [reverseTarget, setReverseTarget] = useState<JournalEntry | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [isReversing, setIsReversing] = useState(false);
+
+  const handleReverseEntry = useCallback(async () => {
+    if (!reverseTarget || !reverseReason.trim()) return;
+    setIsReversing(true);
+    try {
+      const response = await fetch(`/api/journal-entries/${reverseTarget.id}/reverse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: reverseReason.trim() }),
+      });
+      if (!response.ok) {
+        const isAccess = await handleMutationError(
+          response,
+          isDanish ? 'Modpostering' : 'Reverse entry'
+        );
+        if (isAccess) return;
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || 'Reverse failed');
+      }
+      setReverseTarget(null);
+      setReverseReason('');
+      await fetchEntries();
+    } catch (err) {
+      console.error('Failed to reverse entry:', err);
+    } finally {
+      setIsReversing(false);
+    }
+  }, [reverseTarget, reverseReason, fetchEntries, handleMutationError, isDanish]);
 
   // ─── Expand/Collapse ───────────────────────────────────────────────────
 
@@ -1164,6 +1297,30 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                               </TooltipProvider>
                             </>
                           )}
+
+                          {/* Modpostering (reversal) — only for POSTED entries that
+                              are not already cancelled/reversed. Per bogføringsloven
+                              §10-12 a POSTED entry cannot be deleted; it must be
+                              neutralised by a counter-entry that swaps debit/credit. */}
+                          {entry.status === 'POSTED' && !isEntryCancelled && !isReversal && !isOriginalReversed && (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setReverseTarget(entry)}
+                                    className="text-gray-400 hover:text-orange-500 dark:hover:text-orange-400 h-8 w-8 p-0"
+                                  >
+                                    <RotateCcw className="h-4 w-4" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  <p>{isDanish ? 'Modpostering (annuller bogført)' : 'Reverse (cancel posted)'}</p>
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          )}
                         </div>
                       </div>
 
@@ -1392,6 +1549,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                     setFormReference('');
                     setFormProjectId(null);
                     setFormLines([createEmptyLine(), createEmptyLine()]);
+                    setFormCurrency('DKK');
+                    setFormExchangeRate('');
+                    setRateDate(null);
+                    exchangeRateManualRef.current = false;
                     clearJournalDraft();
                   }}
                 />
@@ -1469,6 +1630,70 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                     className="bg-gray-50 dark:bg-white/5"
                   />
                 </div>
+              </div>
+
+              {/* ── Currency + Exchange rate ──
+                  Mirrors the transaction (purchase) form: a currency picker
+                  + auto-fetched exchange rate. DKK is the base currency and
+                  never carries a rate; for any other currency we hit the ECB
+                  endpoint and let the user override the prefilled value. */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {isDanish ? 'Valuta' : 'Currency'}
+                  </Label>
+                  <Select
+                    value={formCurrency}
+                    onValueChange={(val) => {
+                      setFormCurrency(val);
+                      if (val === 'DKK') {
+                        setFormExchangeRate('');
+                        setRateDate(null);
+                      } else {
+                        fetchExchangeRate(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger className="bg-gray-50 dark:bg-white/5">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-white dark:bg-[#1a1f1e]">
+                      {CURRENCIES.map((c) => (
+                        <SelectItem key={c} value={c}>{c}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {formCurrency !== 'DKK' && (
+                  <div className="space-y-1.5">
+                    <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {isDanish ? 'Kurs' : 'Exchange rate'} ({formCurrency} → DKK)
+                      {rateLoading && <Loader2 className="inline h-3 w-3 ml-1.5 animate-spin text-[#0d9488]" />}
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.0001"
+                      min="0"
+                      placeholder={rateLoading ? (isDanish ? 'Henter kurs…' : 'Fetching rate…') : '0.0000'}
+                      value={formExchangeRate}
+                      onChange={(e) => {
+                        setFormExchangeRate(e.target.value);
+                        exchangeRateManualRef.current = true;
+                      }}
+                      onBlur={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (!isNaN(v)) setFormExchangeRate(String(Math.round(v * 10000) / 10000));
+                      }}
+                      className="bg-gray-50 dark:bg-white/5"
+                    />
+                    {rateDate && !exchangeRateManualRef.current && (
+                      <p className="text-[10px] text-gray-400 dark:text-gray-500 flex items-center gap-1">
+                        <Info className="h-3 w-3" />
+                        {isDanish ? `Kurs fra ECB reference: ${rateDate}` : `Rate from ECB reference: ${rateDate}`}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Project selector - applies to all lines */}
@@ -1851,6 +2076,100 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                 <>
                   <Trash2 className="h-4 w-4 mr-2" />
                   {isDanish ? 'Annuller postering' : 'Cancel Entry'}
+                </>
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* ─── Reversal (Modpostering) Confirmation Dialog ──────────────── */}
+      {/* Distinct from the cancel dialog: cancelling a POSTED entry cannot
+          simply flip a flag — per bogføringsloven §10-12 we must create a
+          counter-entry (modpostering) with swapped debit/credit. Both entries
+          stay POSTED + visible in the journal and net to zero in every
+          accounting figure. */}
+      <AlertDialog open={!!reverseTarget} onOpenChange={(open) => { if (!open) { setReverseTarget(null); setReverseReason(''); } }}>
+        <AlertDialogContent className="bg-white dark:bg-[#1a1f1e] max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="dark:text-white flex items-center gap-2 text-xl">
+              <div className="h-10 w-10 rounded-full bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
+                <RotateCcw className="h-5 w-5 text-orange-600 dark:text-orange-400" />
+              </div>
+              {isDanish ? 'Modpostering af journalpost?' : 'Reverse Journal Entry?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 pt-2">
+                <p className="text-gray-600 dark:text-gray-400">
+                  {isDanish
+                    ? 'Denne postering er allerede bogført og kan ikke slettes. I stedet oprettes en modpostering (modpostering) med ombyttet debet/kredit, så de to poster neutraliserer hinanden. Begge poster forbliver synlige i journalen og udjævner hinanden i alle regnskaber (bogføringsloven §10-12).'
+                    : 'This entry is already posted and cannot be deleted. Instead, a reversal entry (modpostering) with swapped debit/credit will be created so the two entries neutralise each other. Both entries stay visible in the journal and net to zero in all accounting figures (Bookkeeping Act §10-12).'}
+                </p>
+
+                {reverseTarget && (
+                  <div className="bg-orange-50 dark:bg-orange-900/10 border border-orange-200 dark:border-orange-800/50 rounded-lg p-3 space-y-1.5">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">
+                        {isDanish ? 'Dato' : 'Date'}:
+                      </span>
+                      <span className="font-medium text-gray-900 dark:text-white">
+                        {formatDateStr(reverseTarget.date, language)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">
+                        {isDanish ? 'Beskrivelse' : 'Description'}:
+                      </span>
+                      <span className="font-medium text-gray-900 dark:text-white truncate max-w-[200px]">
+                        {reverseTarget.description}
+                      </span>
+                    </div>
+                    {reverseTarget.voucherNumber && (
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-500 dark:text-gray-400">
+                          {isDanish ? 'Bilagsnr.' : 'Voucher no.'}:
+                        </span>
+                        <span className="font-medium text-gray-900 dark:text-white">
+                          {reverseTarget.voucherNumber}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Reason input */}
+                <div className="space-y-1.5">
+                  <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {isDanish ? 'Årsag til modpostering' : 'Reason for reversal'} <span className="text-red-500">*</span>
+                  </Label>
+                  <Input
+                    value={reverseReason}
+                    onChange={(e) => setReverseReason(e.target.value)}
+                    placeholder={isDanish ? 'Angiv årsag (obligatorisk)...' : 'Enter reason (required)...'}
+                    className={`bg-gray-50 dark:bg-white/5 ${!reverseReason.trim() && reverseTarget ? 'border-orange-300 dark:border-orange-700 focus:border-orange-500 focus:ring-orange-500/20' : ''}`}
+                  />
+                </div>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:gap-0">
+            <AlertDialogCancel className="dark:bg-white/5 dark:text-gray-300" onClick={() => { setReverseTarget(null); setReverseReason(''); }}>
+              {isDanish ? 'Tilbage' : 'Back'}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleReverseEntry}
+              disabled={!reverseReason.trim() || isReversing}
+              className="bg-orange-500 hover:bg-orange-600 text-white"
+            >
+              {isReversing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  {isDanish ? 'Opretter modpostering...' : 'Reversing...'}
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="h-4 w-4 mr-2" />
+                  {isDanish ? 'Opret modpostering' : 'Create Reversal'}
                 </>
               )}
             </AlertDialogAction>

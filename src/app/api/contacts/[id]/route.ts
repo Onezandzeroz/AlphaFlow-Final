@@ -39,7 +39,24 @@ export const PUT = withGuard(
     try {
       const { id } = await context.params as { id: string };
       const body = await request.json();
-      const { name, cvrNumber, email, phone, address, city, postalCode, country, type, notes, isActive } = body;
+      const {
+        name,
+        cvrNumber,
+        // R9: e-invoicing endpoint identifiers (CVR / GLN / SE / P-nummer).
+        gln,
+        seNumber,
+        pNumber,
+        einvoiceEndpointScheme,
+        email,
+        phone,
+        address,
+        city,
+        postalCode,
+        country,
+        type,
+        notes,
+        isActive,
+      } = body;
 
       const existing = await db.contact.findFirst({
         where: { id, ...tenantFilter(ctx) },
@@ -49,9 +66,26 @@ export const PUT = withGuard(
         return NextResponse.json({ error: 'Contact not found' }, { status: 404 });
       }
 
+      // R9: validate the preferred endpoint scheme (if provided).
+      const ALLOWED_SCHEMES = ['DK:CVR', 'DK:GLN', 'DK:SE', 'DK:P'];
+      if (einvoiceEndpointScheme !== undefined
+        && einvoiceEndpointScheme
+        && !ALLOWED_SCHEMES.includes(einvoiceEndpointScheme)) {
+        return NextResponse.json(
+          {
+            error: `Ugyldigt endpoint scheme. Skal være en af: ${ALLOWED_SCHEMES.join(', ')}`,
+          },
+          { status: 400 }
+        );
+      }
+
       const updateData: Record<string, unknown> = {};
       if (name !== undefined) updateData.name = name;
       if (cvrNumber !== undefined) updateData.cvrNumber = cvrNumber || null;
+      if (gln !== undefined) updateData.gln = gln || null;
+      if (seNumber !== undefined) updateData.seNumber = seNumber || null;
+      if (pNumber !== undefined) updateData.pNumber = pNumber || null;
+      if (einvoiceEndpointScheme !== undefined) updateData.einvoiceEndpointScheme = einvoiceEndpointScheme || null;
       if (email !== undefined) updateData.email = email || null;
       if (phone !== undefined) updateData.phone = phone || null;
       if (address !== undefined) updateData.address = address || null;

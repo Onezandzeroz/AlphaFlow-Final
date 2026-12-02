@@ -104,6 +104,14 @@ export function VATCodeSelect({
     </SelectGroup>
   );
 
+  // Help text shown at the top of the dropdown explaining that these are the
+  // standard VAT codes from Standardkontoplan 2026, and that custom codes
+  // (e.g. S82 momcefritaget salg, partial deductions) can be configured in
+  // Settings → VAT → Custom codes.
+  const standardCodesHelpText = isDa
+    ? 'Standard momskoder fra Standardkontoplan 2026. Brugerdefinerede koder (f.eks. S82, delvis fradrag) kan tilføjes under Indstillinger → Moms → Koder.'
+    : 'Standard VAT codes from Standardkontoplan 2026. Custom codes (e.g. S82, partial deductions) can be added in Settings → VAT → Codes.';
+
   return (
     <Select
       value={value}
@@ -125,6 +133,12 @@ export function VATCodeSelect({
         )}
       </SelectTrigger>
       <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-80 overflow-y-auto min-w-[16rem]">
+        <div
+          className="px-2 py-1.5 mx-1 mt-1 mb-1 rounded-md bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 text-[10px] leading-snug text-gray-500 dark:text-gray-400 select-none"
+          role="note"
+        >
+          {standardCodesHelpText}
+        </div>
         {direction === 'output' && renderGroup(isDa ? 'Salg (udgående moms)' : 'Sales (output VAT)', outputCodes)}
         {direction === 'input' && renderGroup(isDa ? 'Køb (indgående moms)' : 'Purchases (input VAT)', inputCodes)}
         {direction === 'all' && (

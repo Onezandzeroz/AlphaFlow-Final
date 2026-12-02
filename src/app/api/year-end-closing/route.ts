@@ -566,19 +566,23 @@ export const POST = withGuard(
       // ── Year-rollover: advance Company.currentYear after closing (GAP V-8 fix) ──
       //
       // When a tenant closes year X and the actual calendar year is now X+1,
-      // update Company.currentYear to X+1. This ensures the NEXT voucher
-      // number generated (via generateVoucherNumber) will be in the new
-      // year's sequence — e.g. BIL-2027-0001 — AND the sequence resets to 1.
+      // update Company.currentYear to X+1. This advances the year used by
+      // the INVOICE numbering code (which embeds the year in its numbers,
+      // e.g. INV-2027-0001, and resets the invoice/credit-note sequences
+      // per year — safe because the year is part of the unique string).
       //
       // Note: we only advance if the closed year matches Company.currentYear.
       // If the tenant is closing an OLD year (back-closing year X-2 while
       // currentYear is already X), we DON'T touch currentYear — the tenant
       // may still be actively booking in year X.
       //
-      // We do NOT reset nextJournalSequence directly here — generateVoucherNumber()
-      // detects the currentYear mismatch and resets it atomically on the next
-      // call. This avoids a race where two year-end-closing requests would
-      // both reset the sequence.
+      // IMPORTANT — voucher (journal entry) sequence is NOT reset here and
+      // is NOT year-dependent. Per Bogføringsloven §14 + BEK 97 Bilag 2,
+      // række 11, the voucherNumber is a single continuous, never-resetting
+      // sequence that runs for the tenant's whole lifetime (see
+      // src/lib/voucher-number.ts). The next voucher after closing year X
+      // therefore continues the existing sequence (e.g. ...42, 43, 44...),
+      // it does NOT restart at 1. Only invoices restart per year.
       const tenantCompany = await db.company.findUnique({
         where: { id: ctx.activeCompanyId! },
         select: { currentYear: true, nextJournalSequence: true },
@@ -591,11 +595,11 @@ export const POST = withGuard(
           data: { currentYear: nextYear },
         });
         logger.info(
-          `[YEAR-END-CLOSING] Advanced currentYear ${year} → ${nextYear} after closing year ${year}. Next voucher will be BIL-${nextYear}-0001 (sequence auto-resets in generateVoucherNumber).`,
+          `[YEAR-END-CLOSING] Advanced currentYear ${year} → ${nextYear} after closing year ${year}. Invoice/credit-note sequences will reset for ${nextYear}; voucher sequence continues (never resets — Bogføringsloven §14).`,
           {
             companyId: ctx.activeCompanyId,
             closedYear: year,
-            previousSequence: tenantCompany.nextJournalSequence,
+            nextJournalSequence: tenantCompany.nextJournalSequence,
           }
         );
       }

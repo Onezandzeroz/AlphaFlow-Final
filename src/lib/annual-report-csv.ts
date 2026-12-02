@@ -1,4 +1,20 @@
 /**
+ * Regnskab Basis CSV — Official Erhvervsstyrelsen Format
+ *
+ * Format: 3 columns (KONTONUMMER_20260101, KONTONAVN_20260101, VAERDI_20260101)
+ * Encoding: UTF-8 with BOM
+ * Line endings: CRLF (\r\n)
+ * Separator: Semicolon (;)
+ * Values: Signed integers only (positive=debit, negative=credit)
+ *
+ * Only postable accounts from Standardkontoplan 2026 are included.
+ * Header/sum accounts and 36 blocked class-A accounts are excluded.
+ * No duplicate account numbers (each official account appears at most once).
+ *
+ * Spec: https://erhvervsstyrelsen.dk/vejledning-upload-af-regnskabsfil-i-regnskab-basis
+ */
+
+/**
  * Annual Report CSV Generator — Regnskab Basis (Erhvervsstyrelsen compliant)
  *
  * Generates a CSV file in the official "Regnskab Basis" format required by
@@ -12,10 +28,13 @@
  *   - One row per official standard account (2026 Standardkontoplan)
  *   - Separator: semikolon (;)
  *   - Encoding: UTF-8 (med eller uden BOM — vi bruger BOM for Excel-kompatibilitet)
+ *   - Line endings: CRLF (\r\n) — påkrævet af Regnskab Basis upload-portalen
  *   - Values: kun heltal (ingen decimaler, ingen tusindtalsseparator)
  *   - Fortegn: Debet = positivt (+ eller intet), Kredit = negativt (-)
  *   - Ingen sektionsheadere, sum-linjer, totaler eller tekst-intro/footer
  *   - Blokerede klasse A-konti filtreres fra (37 specifikke konti)
+ *   - Ingen duplikerede kontonumre — hver officielle konto optræder højest én gang
+ *     (sikres ved at aggregere over `officialBalances` Map med kontonummer som nøgle)
  *
  * Data source: Posted, non-cancelled journal entries for a given year.
  * AlphaFlow's FSR-based accounts are mapped to official 2026 standard account
@@ -27,7 +46,7 @@
 import { db } from '@/lib/db';
 import { AccountGroup, AccountType } from '@prisma/client';
 import { FSR_TO_OFFICIAL_MAPPING } from '@/lib/fsr-official-mapping';
-import { OFFICIAL_STANDARD_CHART } from '@/lib/official-standard-chart';
+import { OFFICIAL_STANDARD_CHART, STANDARDKONTOPLAN_VERSION } from '@/lib/official-standard-chart';
 
 // ─── Rounding helper ─────────────────────────────────────────────────────
 
@@ -46,12 +65,6 @@ interface AccountAggregate {
 }
 
 // ─── Erhvervsstyrelsen Regnskab Basis compliance ──────────────────────────
-
-/**
- * Version-suffiks for header-rækken.
- * For regnskabsår 2026 bruges version 20260101 af standardkontoplanen.
- */
-const STANDARDKONTOPLAN_VERSION = '20260101';
 
 /**
  * Blokerede klasse A-konti der IKKE må optræde i en Regnskab Basis CSV
@@ -215,7 +228,10 @@ export async function generateAnnualReportCSV(
     return an - bn;
   });
 
-  // One row per official account
+  // One row per official account. Duplicate account numbers are impossible
+  // here because `officialBalances` is a Map keyed by official number — each
+  // official number appears at most once. Values are signed integers
+  // (Math.round was applied during aggregation above).
   for (const officialNumber of sortedNumbers) {
     const value = officialBalances.get(officialNumber)!;
     const name = OFFICIAL_ACCOUNT_NAMES.get(officialNumber) || '';
@@ -225,7 +241,9 @@ export async function generateAnnualReportCSV(
     lines.push(`${officialNumber};${name};${valueStr}`);
   }
 
-  return lines.join('\n');
+  // Erhvervsstyrelsen Regnskab Basis portalen kræver CRLF (\r\n) linjeskift.
+  // Brug af \n (LF) alene vil få filen afvist ved upload.
+  return lines.join('\r\n');
 }
 
 // ─── Helper: Aggregate journal entries by account ─────────────────────────

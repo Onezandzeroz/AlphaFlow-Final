@@ -530,7 +530,12 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   const selectedAccount = expenseAccounts.find((a) => a.id === selectedAccountId);
 
   // ─── Card data detection (for conditional account validation) ───
-  const receiptCardHasData = !!(amount && parseFloat(amount) > 0) || !!(description && description.trim() !== '');
+  // Only treat the receipt card as "having data" when there's an actual amount.
+  // The description field is shared (always visible) and must NOT trigger the
+  // single-line path — otherwise multi-line purchases with a description get
+  // silently collapsed to one line (fixes Erhvervsstyrelsen R8: multi-line
+  // purchase booked on parent account instead of per-line accounts).
+  const receiptCardHasData = !!(amount && parseFloat(amount) > 0);
   // A line is considered to "have data" if it has a description OR a non-zero
   // unitPrice (including negative — e.g. a discount line with unitPrice = -100).
   const purchaseLinesHasData = purchaseLines.some(line => !!(line.description?.trim()) || line.unitPrice !== 0);
@@ -964,7 +969,10 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     setAccountError('');
 
     // Validate based on which cards have data
-    if (receiptCardHasData && !selectedAccountId) {
+    // Only require selectedAccountId for the receipt-card single-line path.
+    // When purchase lines have data, the multi-line path is used and each line
+    // has its own account — no parent account needed (fixes Erhvervsstyrelsen R8).
+    if (receiptCardHasData && !purchaseLinesHasData && !selectedAccountId) {
       setAccountError(isDa
         ? 'Vælg en omkostningskonto for at bogføre i dobbelt-posteringsregnskabet'
         : 'Select an expense account for double-entry bookkeeping');
@@ -1024,20 +1032,14 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
       // line, plus one bank line). Empty for recurring entries.
       let txLineItems: Array<{ accountId: string; description: string; netAmount: number; vatCode: string }> = [];
 
-      if (receiptCardHasData) {
-        txAmount = includesVAT ? netAmount : parsedAmount;
-        txDescription = description;
-        txDate = date;
-        txAccountId = selectedAccountId || undefined;
-        txVatPercent = parseFloat(vatPercent);
-        // Receipt card → single line item for Solution B
-        txLineItems = [{
-          accountId: selectedAccountId || '',
-          description: description,
-          netAmount: netAmount,
-          vatCode: vatCode,
-        }];
-      } else {
+      // If purchase lines have data, ALWAYS use the multi-line path — even if
+      // the receipt card also has an amount. This ensures per-line accounts and
+      // VAT codes are preserved instead of being silently dropped (fixes
+      // Erhvervsstyrelsen R8: multi-line purchase booked on parent account +
+      // auto-generated bank + wrong VAT, with per-line accounts invisible in
+      // the ledger). The backend's Solution B correctly creates one expense
+      // line per purchase line + per-line VAT + one bank line for the total.
+      if (purchaseLinesHasData) {
         // ── Solution B: send each purchase line individually to the backend ──
         // Each line keeps its own accountId, net amount, and VAT code. The
         // backend creates a multi-line journal entry with one expense line
@@ -1060,11 +1062,24 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           .map(l => l.description.trim());
         txDescription = descriptions.length > 0
           ? (descriptions.length === 1 ? descriptions[0] : descriptions.slice(0, 3).join(', ') + (descriptions.length > 3 ? '...' : ''))
-          : (isDa ? 'Køb' : 'Purchase');
+          : (description?.trim() || (isDa ? 'Køb' : 'Purchase'));
         txDate = purchaseLinesDate;
         txAccountId = purchaseLines.find(l => l.accountId)?.accountId || undefined;
         // For Transaction.vatPercent metadata: use the first line's rate.
         txVatPercent = purchaseLines.find(l => l.accountId)?.vatPercent ?? 25;
+      } else if (receiptCardHasData) {
+        // ── Receipt card single-line path (fallback when no purchase lines) ──
+        txAmount = includesVAT ? netAmount : parsedAmount;
+        txDescription = description;
+        txDate = date;
+        txAccountId = selectedAccountId || undefined;
+        txVatPercent = parseFloat(vatPercent);
+        txLineItems = [{
+          accountId: selectedAccountId || '',
+          description: description,
+          netAmount: netAmount,
+          vatCode: vatCode,
+        }];
       }
 
       // ─── If recurring is ON: only create a recurring entry ──

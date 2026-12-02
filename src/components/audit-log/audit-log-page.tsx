@@ -111,15 +111,36 @@ function ReadableId({ id, label }: { id: string; label?: string }) {
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+interface AuditLogUser {
+  id: string;
+  email: string;
+  initials: string | null;
+  displayName: string | null;
+  businessName: string | null;
+}
+
+interface AuditLogCompany {
+  id: string;
+  name: string;
+  cvrNumber: string;
+}
+
 interface AuditLog {
   id: string;
-  userId: string;
+  userId: string | null;
   action: string;
   entityType: string;
   entityId: string | null;
   changes: any; // Prisma Json field (already parsed)
   metadata: any; // Prisma Json field (already parsed)
   createdAt: string;
+  user?: AuditLogUser | null;
+  company?: AuditLogCompany | null;
+  // Snapshot fields — user's identity AT THE TIME of the action (R3 traceability).
+  // Preferred over the live user relation for display so that old entries
+  // retain the name as it was, even if the user later changes their name.
+  userSnapshotInitials?: string | null;
+  userSnapshotDisplayName?: string | null;
 }
 
 interface AuditLogResponse {
@@ -153,13 +174,32 @@ const ACTION_TYPES: ActionType[] = [
 ];
 
 const ENTITY_TYPES = [
+  'JournalEntry',
   'Transaction',
   'Invoice',
+  'Contact',
+  'Company',
   'CompanyInfo',
+  'Account',
+  'BankStatement',
+  'BankConnection',
+  'FiscalPeriod',
+  'YearEndClosing',
+  'VATSubmission',
+  'EInvoiceSending',
+  'ReceivedInvoice',
+  'RecurringEntry',
+  'Project',
+  'Budget',
+  'Payment',
+  'Document',
+  'Invitation',
   'User',
+  'UserCompany',
+  'Session',
   'Backup',
-  'Auth',
-  'Settings',
+  'System',
+  'CustomVatCode',
 ];
 
 const ITEMS_PER_PAGE = 20;
@@ -196,27 +236,184 @@ function getActionLabel(action: string, language: string): string {
     CREATE: { da: 'Oprettet', en: 'Created' },
     UPDATE: { da: 'Opdateret', en: 'Updated' },
     CANCEL: { da: 'Annulleret', en: 'Cancelled' },
-    DELETE_ATTEMPT: { da: 'Sletning', en: 'Delete Attempt' },
-    LOGIN: { da: 'Log ind', en: 'Login' },
-    LOGOUT: { da: 'Log ud', en: 'Logout' },
+    DELETE_ATTEMPT: { da: 'Sletning forsøgt', en: 'Delete Attempt' },
+    LOGIN: { da: 'Logget ind', en: 'Login' },
+    LOGIN_FAILED: { da: 'Login fejlet', en: 'Login Failed' },
+    LOGOUT: { da: 'Logget ud', en: 'Logout' },
     REGISTER: { da: 'Registrering', en: 'Register' },
     BACKUP_CREATE: { da: 'Backup oprettet', en: 'Backup Created' },
     BACKUP_RESTORE: { da: 'Backup gendannet', en: 'Backup Restored' },
+    BACKUP_DELETE: { da: 'Backup slettet', en: 'Backup Deleted' },
+    SESSION_INVALIDATE: { da: 'Session afbrudt', en: 'Session Invalidated' },
+    DATA_RESET: { da: 'Data nulstillet', en: 'Data Reset' },
+    OVERSIGHT: { da: 'Revisions tjek', en: 'Oversight Check' },
+    TWO_FACTOR_SETUP_STARTED: { da: '2FA opsætning startet', en: '2FA Setup Started' },
+    TWO_FACTOR_ACTIVATED: { da: '2FA aktiveret', en: '2FA Activated' },
+    TWO_FACTOR_DISABLED: { da: '2FA deaktiveret', en: '2FA Disabled' },
+    TWO_FACTOR_BACKUP_CODES_REGENERATED: { da: '2FA backupkoder regenereret', en: '2FA Backup Codes Regenerated' },
+    TWO_FACTOR_TENANT_TOGGLE: { da: '2FA tenant til/fra', en: '2FA Tenant Toggle' },
+    LOGIN_2FA_VERIFIED: { da: '2FA login bekræftet', en: '2FA Login Verified' },
+    ACCOUNT_DEACTIVATED: { da: 'Konto deaktiveret', en: 'Account Deactivated' },
+    USER_HARD_DELETED: { da: 'Bruger slettet', en: 'User Hard Deleted' },
   };
   return labels[action]?.[language === 'da' ? 'da' : 'en'] || action;
 }
 
 function getEntityTypeLabel(entityType: string, language: string): string {
   const labels: Record<string, { da: string; en: string }> = {
+    JournalEntry: { da: 'Journalpostering', en: 'Journal Entry' },
     Transaction: { da: 'Postering', en: 'Transaction' },
     Invoice: { da: 'Faktura', en: 'Invoice' },
-    CompanyInfo: { da: 'Virksomhed', en: 'Company Info' },
+    Contact: { da: 'Kontakt', en: 'Contact' },
+    Company: { da: 'Virksomhed', en: 'Company' },
+    CompanyInfo: { da: 'Virksomhedsinfo', en: 'Company Info' },
+    Account: { da: 'Konto', en: 'Account' },
+    BankStatement: { da: 'Kontoudtog', en: 'Bank Statement' },
+    BankConnection: { da: 'Bankforbindelse', en: 'Bank Connection' },
+    FiscalPeriod: { da: 'Regnskabsperiode', en: 'Fiscal Period' },
+    YearEndClosing: { da: 'Årsafslutning', en: 'Year-End Closing' },
+    VATSubmission: { da: 'Momsangivelse', en: 'VAT Submission' },
+    EInvoiceSending: { da: 'E-faktura afsendelse', en: 'E-Invoice Sending' },
+    ReceivedInvoice: { da: 'Modtaget faktura', en: 'Received Invoice' },
+    RecurringEntry: { da: 'Tilbagevendende postering', en: 'Recurring Entry' },
+    Project: { da: 'Projekt', en: 'Project' },
+    Budget: { da: 'Budget', en: 'Budget' },
+    Payment: { da: 'Betaling', en: 'Payment' },
+    Document: { da: 'Dokument', en: 'Document' },
+    Invitation: { da: 'Invitation', en: 'Invitation' },
     User: { da: 'Bruger', en: 'User' },
+    UserCompany: { da: 'Bruger-virksomhed', en: 'User Company' },
+    Session: { da: 'Session', en: 'Session' },
     Backup: { da: 'Backup', en: 'Backup' },
+    System: { da: 'System', en: 'System' },
+    CustomVatCode: { da: 'Custom momskode', en: 'Custom VAT Code' },
     Auth: { da: 'Autentificering', en: 'Authentication' },
     Settings: { da: 'Indstillinger', en: 'Settings' },
   };
   return labels[entityType]?.[language === 'da' ? 'da' : 'en'] || entityType;
+}
+
+// ─── Human-readable helpers (R5+R3 fix — no raw IDs in the audit log) ───
+
+/** Derive a human-readable display name from a user object + snapshot.
+ *  Prefers the snapshot (identity at time of action) for historical accuracy.
+ *  Falls back to the live user relation, then to 'System'. */
+function getUserDisplayName(log: AuditLog, language: string): string {
+  const isDa = language === 'da';
+  // Prefer snapshot (identity at time of action — R3 traceability fix)
+  if (log.userSnapshotInitials) return log.userSnapshotInitials;
+  if (log.userSnapshotDisplayName) return log.userSnapshotDisplayName;
+  // Fall back to live user relation (for entries created before snapshots existed)
+  const user = log.user;
+  if (!user) return isDa ? 'System' : 'System';
+  if (user.initials) return user.initials;
+  if (user.displayName) return user.displayName;
+  if (user.email) return user.email.split('@')[0];
+  if (user.businessName) return user.businessName;
+  return isDa ? 'Ukendt bruger' : 'Unknown user';
+}
+
+/** Get the full user description for tooltip/detail view.
+ *  Combines snapshot + live data for maximum traceability. */
+function getUserDetail(log: AuditLog): string {
+  const parts: string[] = [];
+  // Snapshot (identity at time of action)
+  if (log.userSnapshotDisplayName) parts.push(log.userSnapshotDisplayName);
+  if (log.userSnapshotInitials) parts.push(`(${log.userSnapshotInitials})`);
+  // Live user data (current identity — may differ if name was changed)
+  if (log.user) {
+    if (log.user.email) parts.push(`— ${log.user.email}`);
+    if (log.user.businessName) parts.push(`[${log.user.businessName}]`);
+  }
+  if (parts.length > 0) return parts.join(' ');
+  return 'System';
+}
+
+/** Derive a human-readable entity description from the log entry. */
+function getEntityDescription(log: AuditLog, language: string): string {
+  const isDa = language === 'da';
+  const typeLabel = getEntityTypeLabel(log.entityType, language);
+  // For JournalEntry: show "Bilag 42" using voucherNumber from changes
+  if (log.entityType === 'JournalEntry') {
+    const voucher = log.changes?.voucherNumber?.new ?? log.changes?.voucherNumber;
+    if (voucher) return isDa ? `Bilag ${voucher}` : `Voucher ${voucher}`;
+    return isDa ? `Journalpostering (kladde)` : `Journal Entry (draft)`;
+  }
+  // For Invoice: show invoice number
+  if (log.entityType === 'Invoice') {
+    const invNo = log.changes?.invoiceNumber?.new ?? log.changes?.invoiceNumber;
+    if (invNo) return isDa ? `Faktura ${invNo}` : `Invoice ${invNo}`;
+  }
+  // For Transaction: show description
+  if (log.entityType === 'Transaction') {
+    const desc = log.changes?.description?.new ?? log.changes?.description;
+    if (desc) return `${typeLabel}: ${String(desc).slice(0, 40)}`;
+  }
+  // For Contact: show name
+  if (log.entityType === 'Contact') {
+    const name = log.changes?.name?.new ?? log.changes?.name;
+    if (name) return `${typeLabel}: ${String(name).slice(0, 40)}`;
+  }
+  // For Account: show account number/name
+  if (log.entityType === 'Account') {
+    const num = log.changes?.number?.new ?? log.changes?.number;
+    const name = log.changes?.name?.new ?? log.changes?.name;
+    if (num && name) return `${typeLabel} ${num}: ${String(name).slice(0, 30)}`;
+    if (num) return `${typeLabel} ${num}`;
+  }
+  // Fallback: type label + truncated ID
+  return typeLabel;
+}
+
+/** Translate diff field names to Danish (R3 fix — no English code in the log). */
+function getFieldLabel(field: string, language: string): string {
+  const labels: Record<string, { da: string; en: string }> = {
+    voucherNumber: { da: 'Bilagsnummer', en: 'Voucher number' },
+    date: { da: 'Dato', en: 'Date' },
+    description: { da: 'Beskrivelse', en: 'Description' },
+    reference: { da: 'Reference', en: 'Reference' },
+    status: { da: 'Status', en: 'Status' },
+    amount: { da: 'Beløb', en: 'Amount' },
+    lineCount: { da: 'Antal linjer', en: 'Line count' },
+    totalDebit: { da: 'Total debet', en: 'Total debit' },
+    totalCredit: { da: 'Total kredit', en: 'Total credit' },
+    currency: { da: 'Valuta', en: 'Currency' },
+    exchangeRate: { da: 'Valutakurs', en: 'Exchange rate' },
+    invoiceNumber: { da: 'Fakturanummer', en: 'Invoice number' },
+    name: { da: 'Navn', en: 'Name' },
+    email: { da: 'E-mail', en: 'Email' },
+    phone: { da: 'Telefon', en: 'Phone' },
+    address: { da: 'Adresse', en: 'Address' },
+    city: { da: 'By', en: 'City' },
+    postalCode: { da: 'Postnummer', en: 'Postal code' },
+    cvrNumber: { da: 'CVR-nummer', en: 'CVR number' },
+    number: { da: 'Nummer', en: 'Number' },
+    type: { da: 'Type', en: 'Type' },
+    cancelled: { da: 'Annulleret', en: 'Cancelled' },
+    cancelReason: { da: 'Annulleringsårsag', en: 'Cancel reason' },
+    userId: { da: 'Bruger', en: 'User' },
+    companyId: { da: 'Virksomhed', en: 'Company' },
+    accountId: { da: 'Konto', en: 'Account' },
+    projectId: { da: 'Projekt', en: 'Project' },
+    vatCode: { da: 'Momskode', en: 'VAT code' },
+    vatPercent: { da: 'Momsprocent', en: 'VAT percent' },
+    debit: { da: 'Debet', en: 'Debit' },
+    credit: { da: 'Kredit', en: 'Credit' },
+    dueDate: { da: 'Forfaldsdato', en: 'Due date' },
+    issueDate: { da: 'Fakturadato', en: 'Issue date' },
+    paidDate: { da: 'Betalingsdato', en: 'Paid date' },
+    subtotal: { da: 'Subtotal', en: 'Subtotal' },
+    vatTotal: { da: 'Moms i alt', en: 'VAT total' },
+    total: { da: 'Total', en: 'Total' },
+    customerName: { da: 'Kundenavn', en: 'Customer name' },
+    customerEmail: { da: 'Kunde e-mail', en: 'Customer email' },
+    customerCvr: { da: 'Kunde CVR', en: 'Customer CVR' },
+    lineItems: { da: 'Linjeelementer', en: 'Line items' },
+    notes: { da: 'Noter', en: 'Notes' },
+    isActive: { da: 'Aktiv', en: 'Active' },
+    frequency: { da: 'Hyppighed', en: 'Frequency' },
+  };
+  return labels[field]?.[language === 'da' ? 'da' : 'en'] || field;
 }
 
 interface ChangeDiff {
@@ -318,6 +515,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [entityTypeFilter, setEntityTypeFilter] = useState<string>('ALL');
   const [entityIdSearch, setEntityIdSearch] = useState('');
+  const [searchQuery, setSearchQuery] = useState(''); // Debounced search sent to API
 
   // Expanded rows & detail dialog
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
@@ -338,6 +536,11 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
       });
       if (actionFilter !== 'ALL') params.set('action', actionFilter);
       if (entityTypeFilter !== 'ALL') params.set('entityType', entityTypeFilter);
+      // Server-side search (R3 fix) — searches across ALL logs, not just
+      // the current page. Matches voucher numbers, descriptions, user
+      // names, emails, company names. Lets auditors find the audit record
+      // for a specific bilag even among 200+ entries.
+      if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
       const response = await fetch(`/api/audit-logs?${params.toString()}`);
 
@@ -355,7 +558,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [actionFilter, entityTypeFilter, isDanish]);
+  }, [actionFilter, entityTypeFilter, isDanish, searchQuery]);
 
   // Auto-refresh audit logs when the server signals a significant financial
   // change (bumps the 'dashboard' scope as a proxy — there is no dedicated
@@ -371,16 +574,19 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
     setPage(1);
   }, [actionFilter, entityTypeFilter]);
 
-  // Client-side filter by entity ID search
-  const filteredLogs = useMemo(() => {
-    if (!entityIdSearch.trim()) return logs;
-    const query = entityIdSearch.toLowerCase();
-    return logs.filter(
-      (log) =>
-        log.entityId?.toLowerCase().includes(query) ||
-        log.userId?.toLowerCase().includes(query)
-    );
-  }, [logs, entityIdSearch]);
+  // Debounce search input → server-side search query (R3 fix).
+  // Waits 350ms after the user stops typing, then triggers a server-side
+  // search across ALL audit logs (not just the current page).
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(entityIdSearch);
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [entityIdSearch]);
+
+  // Server-side search: filteredLogs = logs (filtering happens server-side now)
+  const filteredLogs = logs;
 
   const totalPages = Math.ceil(total / ITEMS_PER_PAGE);
 
@@ -571,7 +777,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
             <div className="relative flex-1 min-w-[140px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder={isDanish ? 'Søg efter enheds-ID eller bruger-ID...' : 'Search by entity ID or user ID...'}
+                placeholder={isDanish ? 'Søg efter bilagsnummer, navn, e-mail, fakturanr...' : 'Search by voucher number, name, email, invoice no...'}
                 value={entityIdSearch}
                 onChange={(e) => setEntityIdSearch(e.target.value)}
                 className="pl-9"
@@ -760,38 +966,22 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                             </span>
                           </TableCell>
 
-                          {/* Entity ID (hidden on small screens) */}
+                          {/* Entity description (human-readable, R5+R3 fix) */}
                           <TableCell className="hidden md:table-cell">
-                            <div className="flex flex-col gap-1">
-                              {log.entityId ? (
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <code className="text-xs bg-gray-100 dark:bg-white/5 px-1.5 py-0.5 rounded text-gray-600 dark:text-gray-400 font-mono max-w-[120px] truncate inline-block w-fit">
-                                        {log.entityId.length > 12
-                                          ? `${log.entityId.slice(0, 8)}...${log.entityId.slice(-4)}`
-                                          : log.entityId}
-                                      </code>
-                                    </TooltipTrigger>
-                                    <TooltipContent>
-                                      <p className="font-mono text-xs">{log.entityId}</p>
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
-                              ) : (
-                                <span className="text-xs text-gray-400">—</span>
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                                {getEntityDescription(log, language)}
+                              </span>
+                              {(log.user || log.userSnapshotInitials || log.userSnapshotDisplayName) && (
+                                <span className="text-xs text-gray-500 dark:text-gray-400" title={getUserDetail(log)}>
+                                  {isDanish ? 'Bogført af' : 'Booked by'}: {getUserDisplayName(log, language)}
+                                </span>
                               )}
-                              {/* Subtil bilagsnummer-indikator for JournalEntry audit-poster (GAP V-5 audit visibility) */}
-                              {log.entityType === 'JournalEntry' &&
-                                log.changes?.voucherNumber &&
-                                log.changes.voucherNumber !== null && (
-                                  <span
-                                    className="text-[10px] text-gray-400 dark:text-gray-500 lowercase"
-                                    title={isDanish ? 'Bilagsnummer' : 'Voucher number'}
-                                  >
-                                    {isDanish ? 'bilag' : 'voucher'} {String(log.changes.voucherNumber)}
-                                  </span>
-                                )}
+                              {log.company && (
+                                <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                                  {log.company.name}
+                                </span>
+                              )}
                             </div>
                           </TableCell>
 
@@ -805,7 +995,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                     variant="outline"
                                     className="text-[10px] font-normal bg-sky-500/5 text-sky-600 dark:text-sky-400 border-sky-500/10"
                                   >
-                                    {change.field}
+                                    {getFieldLabel(change.field, language)}
                                   </Badge>
                                 ))}
                                 {changes.length > 3 && (
@@ -874,7 +1064,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                           }`}
                                         >
                                           <span className="font-medium text-gray-700 dark:text-gray-300 min-w-[100px] sm:min-w-[140px] text-xs">
-                                            {change.field}
+                                            {getFieldLabel(change.field, language)}
                                           </span>
                                           <div className="flex items-center gap-2 text-xs">
                                             {change.oldValue !== null && (
@@ -1145,16 +1335,28 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                       </div>
                       <div className="flex items-center gap-2.5">
                         <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
-                          {isDanish ? 'Bruger-ID' : 'User ID'}
+                          {isDanish ? 'Bruger' : 'User'}
                         </span>
-                        <ReadableId id={detailLog.userId} label={isDanish ? 'Bruger-ID' : 'User ID'} />
+                        <span className="text-sm text-gray-900 dark:text-gray-100 font-medium" title={getUserDetail(detailLog)}>
+                          {getUserDisplayName(detailLog, language)}
+                        </span>
+                        {detailLog.user?.email && (
+                          <span className="text-xs text-gray-400 dark:text-gray-500">{detailLog.user.email}</span>
+                        )}
                       </div>
                       {detailLog.entityId && (
                         <div className="flex items-center gap-2.5 sm:col-span-2">
                           <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
-                            {isDanish ? 'Entitets-ID' : 'Entity ID'}
+                            {isDanish ? 'Entitet' : 'Entity'}
                           </span>
-                          <ReadableId id={detailLog.entityId} label={isDanish ? 'Entitets-ID' : 'Entity ID'} />
+                          <span className="text-sm text-gray-900 dark:text-gray-100 font-medium">
+                            {getEntityDescription(detailLog, language)}
+                          </span>
+                          {detailLog.company && (
+                            <span className="text-xs text-gray-400 dark:text-gray-500">
+                              {detailLog.company.name}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>

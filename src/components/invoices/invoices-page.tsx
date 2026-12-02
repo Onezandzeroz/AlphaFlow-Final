@@ -187,6 +187,16 @@ interface Invoice {
   originalInvoiceId?: string | null;
   projectId?: string | null;
   project?: { id: string; name: string; color: string | null; code: string | null } | null;
+  // R9: linked contact's e-invoicing endpoint info — used by the
+  // send-e-invoice dialog to pick the correct routing scheme
+  // (CVR / GLN / SE / P-nummer) for preflight lookup + the gate.
+  contact?: {
+    id: string;
+    gln: string | null;
+    seNumber: string | null;
+    pNumber: string | null;
+    einvoiceEndpointScheme: string | null;
+  } | null;
 }
 
 interface Contact {

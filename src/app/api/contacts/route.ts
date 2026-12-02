@@ -53,7 +53,23 @@ export const POST = withGuard(
   async (request, ctx) => {
     try {
       const body = await request.json();
-      const { name, cvrNumber, email, phone, address, city, postalCode, country, type, notes } = body;
+      const {
+        name,
+        cvrNumber,
+        // R9: e-invoicing endpoint identifiers (CVR / GLN / SE / P-nummer).
+        gln,
+        seNumber,
+        pNumber,
+        einvoiceEndpointScheme,
+        email,
+        phone,
+        address,
+        city,
+        postalCode,
+        country,
+        type,
+        notes,
+      } = body;
 
       if (!name) {
         return NextResponse.json(
@@ -70,10 +86,25 @@ export const POST = withGuard(
         );
       }
 
+      // R9: validate the preferred endpoint scheme (if provided).
+      const ALLOWED_SCHEMES = ['DK:CVR', 'DK:GLN', 'DK:SE', 'DK:P'];
+      if (einvoiceEndpointScheme && !ALLOWED_SCHEMES.includes(einvoiceEndpointScheme)) {
+        return NextResponse.json(
+          {
+            error: `Ugyldigt endpoint scheme. Skal være en af: ${ALLOWED_SCHEMES.join(', ')}`,
+          },
+          { status: 400 }
+        );
+      }
+
       const contact = await db.contact.create({
         data: {
           name,
           cvrNumber: cvrNumber || null,
+          gln: gln || null,
+          seNumber: seNumber || null,
+          pNumber: pNumber || null,
+          einvoiceEndpointScheme: einvoiceEndpointScheme || null,
           email: email || null,
           phone: phone || null,
           address: address || null,
@@ -91,7 +122,7 @@ export const POST = withGuard(
         ctx.id,
         'Contact',
         contact.id,
-        { name, cvrNumber, email, phone, type },
+        { name, cvrNumber, gln, seNumber, pNumber, einvoiceEndpointScheme, email, phone, type },
         requestMetadata(request),
         ctx.activeCompanyId
       );

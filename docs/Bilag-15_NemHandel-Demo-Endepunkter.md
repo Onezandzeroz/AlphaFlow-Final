@@ -113,12 +113,17 @@ Integrationen er færdig og live mod Sproom staging
 
 Ved afsendelse til demo-miljøet rutes dokumentet gennem Sproom (Access Point),
 som varetager AS4-transport, SMP/NHR-opslag og levering til modtagerens
-adgangspunkt. AlphaFlow adresserer altid afsenderens/modtagerens reelle CVR
-som routing-endepunkt (`0184:<CVR>`); de fire demo-endepunkter ovenfor er de
-officielle test-modtagere i NemHandels demo-miljø, som kan anvendes som
-modtagere ved test-afsendelse via Sproom staging. Se Bilag 4 (Compliance-rapport)
-afsnit 2.1 og Bilag 6 (Brugsvejledning) afsnit 6.4 for den fulde tekniske
-dokumentation.
+adgangspunkt. AlphaFlow understøtter alle 4 endpoint-typer som
+routing-endepunkt for både afsender og modtager — **CVR** (`DK:CVR` / `0184`),
+**GLN/EAN** (`DK:GLN` / `0088`), **SE-nummer** (`DK:SE` / `9901`) og
+**P-nummer** (`DK:P` / `9904`) — i overensstemmelse med Erhvervsstyrelsens
+krav. Den valgte endpoint-type bestemmes af kontaktens foretrukne scheme
+(`Contact.einvoiceEndpointScheme`) og kan overskrives pr. forsendelse i
+send-e-faktura-dialogen. For CVR-adressering bruges `0184:<CVR>`; de fire
+demo-endepunkter ovenfor er de officielle test-modtagere i NemHandels
+demo-miljø, som kan anvendes som modtagere ved test-afsendelse via Sproom
+staging. Se Bilag 4 (Compliance-rapport) afsnit 2.1 og Bilag 6
+(Brugsvejledning) afsnit 6.4 for den fulde tekniske dokumentation.
 
 ---
 
