@@ -307,6 +307,8 @@ model Company {
   einvoiceDefaultChannel     EInvoiceSendChannel? // Preferred default sending channel
   einvoiceEndpointId         String? // CVR-based EndpointID for e-invoicing (scheme 0184)
   einvoiceGLN                String? // GLN/EAN number (optional alternative to CVR)
+  einvoiceSE                 String? // SE number for e-invoicing (sole proprietor VAT ID)
+  einvoicePNumber            String? // P-nummer for e-invoicing (production unit, 10 digits)
   einvoicePeppolAs4Id        String? // Peppol AS4 identifier (e.g., 0188:CVR12345678)
   einvoiceRegistrationNo     String? // NemHandelsregisteret registration number
   einvoiceRegisteredAt       DateTime? // When registered in NemHandelsregisteret
@@ -463,6 +465,13 @@ model User {
   resetPasswordToken     String?   @unique
   resetPasswordExpires   DateTime?
   businessName           String?
+  // Human-readable identifier for audit logs (Bogføringsloven §10-12 —
+  // "initialer eller lignende for vedkommende der har bogført en transaktion").
+  // Falls back to email prefix if not set. Used in audit log + journal entry UI
+  // instead of raw cuid userId.
+  initials               String? // e.g. "JMC" — short initials for audit display
+  displayName            String? // e.g. "Jess Martin" — full name for audit display
+  phone                  String? // Phone number for account profile
   sidebarPrefs           Json?
   userPrefs              Json?
   demoModeEnabled        Boolean   @default(false)
@@ -687,6 +696,18 @@ model AuditLog {
   changes           Json?
   metadata          Json?
   createdAt         DateTime @default(now())
+
+  // ── User identity snapshot (R5+R3 traceability fix) ──
+  // When a user performs an action, we snapshot their initials + displayName
+  // AT THE TIME of the action. This ensures the audit log always shows who
+  // performed the action as they were known at that moment — even if they
+  // later change their name. The `userId` foreign key still provides a
+  // permanent link to the User record, but the snapshot fields preserve
+  // the historical identity for Bogføringsloven §10-12 compliance.
+  // Without this, changing "JMC" → "JMC2" would retroactively rewrite
+  // all old audit entries to show "JMC2", which is historically incorrect.
+  userSnapshotInitials   String? // User's initials at time of action
+  userSnapshotDisplayName String? // User's displayName at time of action
 
   // onDelete: Restrict — prevents deletion of referenced User/Company
   // when AuditLog entries exist. This is required by Bogføringsloven §10-12
@@ -933,6 +954,14 @@ model Contact {
   id         String      @id @default(cuid())
   name       String
   cvrNumber  String?
+  // E-invoicing endpoint identifiers (OIOUBL / Peppol BIS 3.0 / NemHandel).
+  // A contact may be reachable via CVR, GLN/EAN, SE, or P-nummer depending
+  // on what they registered in NemHandelsregisteret. The endpointScheme
+  // field determines which identifier to use for routing.
+  gln                  String? // GLN/EAN number (13 digits) — scheme DK:GLN / 0088
+  seNumber             String? // SE number (VAT-registered sole proprietor) — scheme DK:SE
+  pNumber              String? // P-nummer (production unit, 10 digits) — scheme DK:P
+  einvoiceEndpointScheme String? // Preferred scheme: 'DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P' (null = auto-detect from CVR)
   email      String?
   phone      String?
   address    String?
@@ -1653,6 +1682,7 @@ model EInvoiceSending {
   recipientCvr        String?
   recipientEAN        String? // GLN/EAN (alternative to CVR)
   recipientEndpointId String? // Full endpoint ID with scheme
+  recipientScheme     String? // Endpoint scheme used: 'DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P' | '0184' | '0088'
 
   // Status tracking
   status      EInvoiceSendStatus @default(PENDING)

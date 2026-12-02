@@ -65,6 +65,11 @@ export const GET = withGuard(
               bankMatches: { select: { id: true } },
             },
           },
+          // Include user relation so the UI can show who booked each entry
+          // (R5 fix — "initialer eller lignende for vedkommende der har bogført").
+          user: {
+            select: { id: true, email: true, initials: true, displayName: true, businessName: true },
+          },
         },
       });
 
@@ -109,7 +114,7 @@ export const POST = withGuard(
   async (request, ctx) => {
     try {
       const body = await request.json();
-      const { date, description, reference, status, lines } = body;
+      const { date, description, reference, status, lines, currency, exchangeRate } = body;
 
       if (!date || !description || !lines || !Array.isArray(lines) || lines.length === 0) {
         return NextResponse.json(
@@ -204,6 +209,17 @@ export const POST = withGuard(
         }
       }
 
+      // ─── Foreign currency normalisation ───────────────────────────────
+      // DKK is the default and never carries an exchange rate. For any other
+      // currency, the caller MUST supply a numeric exchangeRate (foreign→DKK).
+      // We coerce to a Decimal-compatible number; the Prisma column is
+      // Decimal(12,6) so we round to 6 decimals.
+      const normalisedCurrency = typeof currency === 'string' && currency ? currency : 'DKK';
+      const normalisedExchangeRate =
+        normalisedCurrency !== 'DKK' && exchangeRate !== undefined && exchangeRate !== null && exchangeRate !== ''
+          ? Number(exchangeRate)
+          : null;
+
       // Create journal entry inside a transaction to support atomic voucher number assignment
       const entry = await db.$transaction(async (tx) => {
         const je = await tx.journalEntry.create({
@@ -214,6 +230,8 @@ export const POST = withGuard(
             status: entryStatus,
             userId: ctx.id,
             companyId: ctx.activeCompanyId!,
+            currency: normalisedCurrency,
+            exchangeRate: normalisedExchangeRate,
             lines: {
               create: lines.map((l: { accountId: string; debit: number; credit: number; description?: string; vatCode?: string; projectId?: string }) => ({
                 companyId: ctx.activeCompanyId!,
@@ -273,6 +291,8 @@ export const POST = withGuard(
           // får det endelige tildelte nummer med i audit-loggen.
           voucherNumber: entryWithVoucher?.voucherNumber ?? null,
           status: entryStatus,
+          currency: normalisedCurrency,
+          exchangeRate: normalisedExchangeRate,
           lineCount: lines.length,
           totalDebit,
           totalCredit,

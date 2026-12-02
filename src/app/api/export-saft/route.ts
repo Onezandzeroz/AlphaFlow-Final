@@ -459,7 +459,14 @@ export const GET = withGuard(
         const entryDateStr = formatDate(entryDate);
 
         const transaction = journal.ele('Transaction');
-        transaction.ele('TransactionID').txt(entry.id);
+        // SAF-T TransactionID = bilagsnummer (voucher number) per EO 97 §1(c).
+        // Must be unique across the entire file (xs:key KeyTransactionReference).
+        // AlphaFlow's voucherNumber is a sequential integer assigned at POSTED —
+        // it IS the bilagsnummer AND the transaktionsnummer (same value, see
+        // Bilag-04 §2.5(c.1)). Fallback to entry.id only for safety (DRAFT entries
+        // should not appear in SAF-T exports, but if they do, the cuid is still unique).
+        const voucherNo = entry.voucherNumber || entry.id;
+        transaction.ele('TransactionID').txt(voucherNo);
         // XSD Transaction order: TransactionID, Period, PeriodYear, TransactionDate,
         // SourceID, TransactionType, Description, BatchID, SystemEntryDate,
         // GLPostingDate, CustomerID, SupplierID, SystemID, Line.
@@ -472,8 +479,12 @@ export const GET = withGuard(
         const systemDate = entry.createdAt ? formatDate(new Date(entry.createdAt)) : entryDateStr;
         transaction.ele('SystemEntryDate').txt(systemDate);
         transaction.ele('GLPostingDate').txt(entryDateStr);
-        // XSD: SystemID is mandatory (maxOccurs unbounded → at least 1)
-        transaction.ele('SystemID').txt('AlphaFlow');
+        // SAF-T SystemID = transaktionsnummer (system-generated consecutive transaction
+        // number) per EO 97 §2(b). Type SAFshorttextType (max 18 chars).
+        // In AlphaFlow, bilagsnummer = transaktionsnummer (same sequential counter),
+        // so we emit the same value as TransactionID. This is compliant — the XSD
+        // declares no constraint requiring them to differ.
+        transaction.ele('SystemID').txt(voucherNo);
 
         // XSD: <Line> elements are DIRECT children of <Transaction> —
         // there is NO <Lines> wrapper in the SAF-T XSD.
@@ -483,8 +494,10 @@ export const GET = withGuard(
         entry.lines.forEach((line, lineIndex) => {
           const lineNode = transaction.ele('Line');
           // XSD: RecordID type is SAFshorttextType (max 18 chars).
-          // entry.id (Prisma cuid) is 25 chars — use a short hash-based ID instead.
-          const recordId = `${entry.id.slice(-8)}-${(lineIndex + 1).toString().padStart(2, '0')}`;
+          // Derive from bilagsnummer + line sequence for audit traceability
+          // (e.g. "42-01", "42-02"). Must be ≤18 chars — voucherNumber as integer
+          // is short, so this fits comfortably.
+          const recordId = `${voucherNo}-${(lineIndex + 1).toString().padStart(2, '0')}`.slice(0, 18);
           lineNode.ele('RecordID').txt(recordId);
           lineNode.ele('AccountID').txt(line.account?.number || line.accountId);
           lineNode.ele('Description').txt(
@@ -627,10 +640,12 @@ export const GET = withGuard(
           invoice.ele('InvoiceDate').txt(formatDate(new Date(entry.date)));
           invoice.ele('InvoiceType').txt('Invoice');
 
-          // XSD InvoiceStructure requires GLPostingDate (M) and TransactionID (M)
-          // before <Line> elements. Line is a DIRECT child of Invoice (no <Lines> wrapper).
+          // SAF-T Invoice TransactionID is a CROSS-REFERENCE to the GL Transaction's
+          // TransactionID (xs:keyref RefSalesInvoiceTransactionReference → KeyTransactionReference).
+          // It must match the voucher number used in the GL <Transaction> above — NOT the
+          // invoice number (which goes in <InvoiceNo>). See XSD lines 2151-2155.
           invoice.ele('GLPostingDate').txt(formatDate(new Date(entry.date)));
-          invoice.ele('TransactionID').txt(entry.id);
+          invoice.ele('TransactionID').txt(entry.voucherNumber || entry.id);
 
           // XSD: <Line> elements are DIRECT children of <Invoice> — no <Lines> wrapper.
           // XSD Invoice Line order: LineNumber, AccountID, [Analysis, OrderReferences,

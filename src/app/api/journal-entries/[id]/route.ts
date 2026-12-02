@@ -25,6 +25,11 @@ export const GET = withGuard(
               account: true,
             },
           },
+          // Include user relation so the UI can show who booked the entry
+          // (R5 fix — "initialer eller lignende for vedkommende der har bogført").
+          user: {
+            select: { id: true, email: true, initials: true, displayName: true, businessName: true },
+          },
         },
       });
 
@@ -50,7 +55,7 @@ export const PUT = withGuard(
     try {
       const { id } = await context.params as { id: string };
       const body = await request.json();
-      const { date, description, reference, status, lines } = body;
+      const { date, description, reference, status, lines, currency, exchangeRate } = body;
 
       // demo filter now included in tenantFilter
       const existing = await db.journalEntry.findFirst({
@@ -139,6 +144,20 @@ export const PUT = withGuard(
       if (reference !== undefined) updateData.reference = reference || null;
       if (status !== undefined) updateData.status = status;
 
+      // ─── Foreign currency (only applied when explicitly provided) ───
+      // DKK never carries an exchange rate — clear it whenever currency is
+      // either omitted/empty or set to DKK. Any other currency requires a
+      // numeric exchangeRate (foreign→DKK).
+      if (currency !== undefined) {
+        const normalisedCurrency = typeof currency === 'string' && currency ? currency : 'DKK';
+        updateData.currency = normalisedCurrency;
+        if (normalisedCurrency === 'DKK') {
+          updateData.exchangeRate = null;
+        } else if (exchangeRate !== undefined && exchangeRate !== null && exchangeRate !== '') {
+          updateData.exchangeRate = Number(exchangeRate);
+        }
+      }
+
       // DRAFT → POSTED transition: assign voucher number + seal hash atomically
       const isDraftToPosted = existing.status === 'DRAFT' && status === 'POSTED';
 
@@ -224,8 +243,8 @@ export const PUT = withGuard(
         ctx.id,
         'JournalEntry',
         id,
-        { date: existing.date, description: existing.description, reference: existing.reference, status: existing.status, lineCount: existing.lines.length },
-        { ...updateData, lineCount: lines ? lines.length : existing.lines.length },
+        { date: existing.date, description: existing.description, reference: existing.reference, status: existing.status, lineCount: existing.lines.length, voucherNumber: existing.voucherNumber },
+        { ...updateData, lineCount: lines ? lines.length : existing.lines.length, voucherNumber: entry.voucherNumber },
         requestMetadata(request),
         ctx.activeCompanyId
       );

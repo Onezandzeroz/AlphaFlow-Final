@@ -1,13 +1,21 @@
 /**
  * GET /api/journal-entries/verify-numbering
  *
- * Auditor endpoint: tjekker om bilagsnumrene er fortløbende uden huller
- * for den aktive tenant. Påkrævet af Bogføringsloven §14 + BEK 97 Bilag 2,
+ * Auditor endpoint: tjekker om bilagsnumrene er fortløbende uden huller for
+ * den aktive tenant. Påkrævet af Bogføringsloven §14 + BEK 97 Bilag 2,
  * række 11 — "fortløbende, entydig bilagsnummerering".
  *
  * Forskellig fra /api/journal-entries/verify-integrity (som verificerer
  * hash-chain integritet — at bilag ikke er blevet tamperet med). Denne
  * route verificerer SEKVENS-integritet — at der ikke er huller i numrene.
+ *
+ * ─── Continuous, never-resetting sequence (Bogføringsloven §14) ────────
+ * VoucherNumber er ÉN kontinuerlig, uendelig nummerserie der løber for
+ * hele tenantens levetid — den genstartes IKKE ved kalenderårsskifte
+ * eller regnskabsårsafslutning (jf. src/lib/voucher-number.ts og Bilag-04
+ * §2.5). Sekvens-tjekket er derfor GLOBALT (på tværs af alle år), ikke
+ * per-år. Dette opfylder BEK 97 Bilag 2, række 11's krav om at
+ * transaktionsnummeret "skal være kontinuerligt og løbe uendeligt".
  *
  * Hvor huller kan opstå:
  *   - En transaction der inkrementerer sekvensen (nextJournalSequence) men
@@ -20,30 +28,27 @@
  *   {
  *     report: {
  *       totalChecked: number,           // antal POSTED bilag undersøgt
- *       yearBreakdown: Array<{
- *         year: number,
- *         count: number,
- *         minSeq: number,                // laveste sekvens (f.eks. 1)
- *         maxSeq: number,                // højeste sekvens (f.eks. 42)
- *         expectedCount: number,         // maxSeq - minSeq + 1
- *         gaps: Array<{                 // huller i serien
- *           fromSeq: number,
- *           toSeq: number,
- *           count: number               // toSeq - fromSeq + 1
- *         }>,
- *         duplicates: Array<{            // sjældent — samme nummer brugt 2+ gange
- *           voucherNumber: string,
- *           count: number
- *         }>,
- *         outOfOrder: Array<{           // bilag der er bogført "efter" et lavere nummer
- *           voucherNumber: string,
- *           date: string,
- *           expectedAfter: string
- *         }>,
+ *       minSeq: number,                 // laveste sekvens (f.eks. 1)
+ *       maxSeq: number,                 // højeste sekvens (f.eks. 42)
+ *       expectedCount: number,          // maxSeq - minSeq + 1
+ *       gaps: Array<{                 // huller i serien (GLOBALT)
+ *         fromSeq: number,
+ *         toSeq: number,
+ *         count: number               // toSeq - fromSeq + 1
+ *       }>,
+ *       duplicates: Array<{            // sjældent — samme nummer brugt 2+ gange
+ *         voucherNumber: string,
+ *         count: number
+ *       }>,
+ *       outOfOrder: Array<{           // bilag der er bogført "efter" et lavere nummer
+ *         voucherNumber: string,
+ *         date: string,
+ *         expectedAfter: string
  *       }>,
  *       totalGaps: number,
  *       totalDuplicates: number,
  *       totalOutOfOrder: number,
+ *       yearDistribution: Array<{ year: number, count: number }>,  // kun informativt
  *     },
  *     verifiedAt: string,
  *     companyId: string
@@ -81,56 +86,45 @@ interface OutOfOrderEntry {
   expectedAfter: string;
 }
 
-interface YearBreakdown {
+interface YearDistribution {
   year: number;
   count: number;
+}
+
+interface NumberingReport {
+  totalChecked: number;
   minSeq: number;
   maxSeq: number;
   expectedCount: number;
   gaps: VoucherGap[];
   duplicates: VoucherDuplicate[];
   outOfOrder: OutOfOrderEntry[];
-}
-
-interface NumberingReport {
-  totalChecked: number;
-  yearBreakdown: YearBreakdown[];
   totalGaps: number;
   totalDuplicates: number;
   totalOutOfOrder: number;
+  yearDistribution: YearDistribution[];
 }
 
 /**
- * Parse a voucher number into (year, seq).
+ * Parse a voucher number into its integer sequence value.
  *
  * Supports TWO formats:
- *   1. Legacy: "BIL-2026-0042" → { year: 2026, seq: 42 }
- *   2. New:    "42"             → { year: <booking year from entry.date>, seq: 42 }
- *
- * For the new plain-numeric format, the year is derived from the entry's
- * booking date (passed as the `fallbackYear` parameter) since the number
- * itself doesn't carry year information.
+ *   1. Legacy: "BIL-2026-0042" → seq 42 (year is IGNORED — the sequence
+ *      is global and continuous across years, so only the seq matters
+ *      for gap detection)
+ *   2. Current: "42"             → seq 42
  *
  * Returns null if the format doesn't match either pattern.
  */
-function parseVoucherNumber(
-  voucherNumber: string,
-  fallbackYear?: number,
-): { year: number; seq: number } | null {
+function parseVoucherSeq(voucherNumber: string): number | null {
   // Try legacy format first: "PREFIX-YYYY-NNNN"
-  const legacyMatch = voucherNumber.match(/^(.+)-(\d{4})-(\d+)$/);
+  const legacyMatch = voucherNumber.match(/^.+-(\d{4})-(\d+)$/);
   if (legacyMatch) {
-    return {
-      year: parseInt(legacyMatch[2], 10),
-      seq: parseInt(legacyMatch[3], 10),
-    };
+    return parseInt(legacyMatch[2], 10);
   }
-  // New format: just a number "42"
+  // Current format: just a number "42"
   if (/^\d+$/.test(voucherNumber)) {
-    return {
-      year: fallbackYear ?? new Date().getFullYear(),
-      seq: parseInt(voucherNumber, 10),
-    };
+    return parseInt(voucherNumber, 10);
   }
   return null;
 }
@@ -207,21 +201,20 @@ export const GET = withGuard(
         orderBy: { createdAt: 'asc' },
       });
 
-      // ── Group by year (parsed from voucherNumber) ──
-      const byYear = new Map<number, Array<{
+      // ── Parse seq + derive booking year (for informational distribution) ──
+      const parsed: Array<{
         id: string;
         voucherNumber: string;
         seq: number;
         date: Date;
         createdAt: Date;
-      }>>();
-
+      }> = [];
+      const yearCounts = new Map<number, number>();
       let unparseableCount = 0;
+
       for (const entry of entries) {
-        // For new plain-numeric format, derive year from entry.date
-        const fallbackYear = entry.date ? new Date(entry.date).getFullYear() : undefined;
-        const parsed = parseVoucherNumber(entry.voucherNumber!, fallbackYear);
-        if (!parsed) {
+        const seq = parseVoucherSeq(entry.voucherNumber!);
+        if (seq === null) {
           unparseableCount++;
           logger.warn('[VERIFY-NUMBERING] Unparseable voucherNumber', {
             entryId: entry.id,
@@ -229,85 +222,77 @@ export const GET = withGuard(
           });
           continue;
         }
-        const arr = byYear.get(parsed.year) ?? [];
-        arr.push({
+        parsed.push({
           id: entry.id,
           voucherNumber: entry.voucherNumber!,
-          seq: parsed.seq,
+          seq,
           date: entry.date,
           createdAt: entry.createdAt,
         });
-        byYear.set(parsed.year, arr);
+        // Year is derived from the entry's booking date — purely
+        // informational, NOT used for sequence grouping (the sequence is
+        // global and continuous across years).
+        const entryYear = entry.date ? new Date(entry.date).getFullYear() : new Date().getFullYear();
+        yearCounts.set(entryYear, (yearCounts.get(entryYear) ?? 0) + 1);
       }
 
-      // ── Build per-year breakdown ──
-      const yearBreakdown: YearBreakdown[] = [];
-      let totalGaps = 0;
-      let totalDuplicates = 0;
-      let totalOutOfOrder = 0;
-
-      for (const [year, yearEntries] of [...byYear.entries()].sort((a, b) => a[0] - b[0])) {
-        // Detect duplicates — group by voucherNumber, find counts > 1
-        const counts = new Map<string, number>();
-        for (const e of yearEntries) {
-          counts.set(e.voucherNumber, (counts.get(e.voucherNumber) ?? 0) + 1);
-        }
-        const duplicates: VoucherDuplicate[] = [];
-        for (const [voucherNumber, count] of counts) {
-          if (count > 1) {
-            duplicates.push({ voucherNumber, count });
-          }
-        }
-
-        // Detect gaps — sort by seq, find missing numbers
-        const seqs = yearEntries.map((e) => e.seq).sort((a, b) => a - b);
-        const minSeq = seqs.length > 0 ? seqs[0] : 0;
-        const maxSeq = seqs.length > 0 ? seqs[seqs.length - 1] : 0;
-        const expectedCount = maxSeq - minSeq + 1;
-        const gaps = detectGaps(seqs);
-
-        // Detect out-of-order — entries where createdAt is BEFORE an entry
-        // with a LOWER seq number (i.e. a higher seq was assigned first).
-        // This can happen if transactions commit out-of-order due to
-        // concurrency, or if backdated entries get a newer seq.
-        const outOfOrder: OutOfOrderEntry[] = [];
-        let maxSeqSoFar = 0;
-        for (const e of yearEntries) {
-          // yearEntries is sorted by createdAt asc
-          if (e.seq < maxSeqSoFar) {
-            outOfOrder.push({
-              voucherNumber: e.voucherNumber,
-              date: e.date.toISOString(),
-              expectedAfter: `BIL-${year}-${String(maxSeqSoFar).padStart(4, '0')}`,
-            });
-          }
-          if (e.seq > maxSeqSoFar) {
-            maxSeqSoFar = e.seq;
-          }
-        }
-
-        yearBreakdown.push({
-          year,
-          count: yearEntries.length,
-          minSeq,
-          maxSeq,
-          expectedCount,
-          gaps,
-          duplicates,
-          outOfOrder,
-        });
-
-        totalGaps += gaps.reduce((sum, g) => sum + g.count, 0);
-        totalDuplicates += duplicates.length;
-        totalOutOfOrder += outOfOrder.length;
+      // ── GLOBAL duplicate detection (across all years) ──
+      const counts = new Map<string, number>();
+      for (const e of parsed) {
+        counts.set(e.voucherNumber, (counts.get(e.voucherNumber) ?? 0) + 1);
       }
+      const duplicates: VoucherDuplicate[] = [];
+      for (const [voucherNumber, count] of counts) {
+        if (count > 1) {
+          duplicates.push({ voucherNumber, count });
+        }
+      }
+
+      // ── GLOBAL gap detection (across all years) ──
+      // Sort by seq ascending; the sequence must be continuous from min to max.
+      const seqs = parsed.map((e) => e.seq).sort((a, b) => a - b);
+      const minSeq = seqs.length > 0 ? seqs[0] : 0;
+      const maxSeq = seqs.length > 0 ? seqs[seqs.length - 1] : 0;
+      const expectedCount = seqs.length > 0 ? maxSeq - minSeq + 1 : 0;
+      const gaps = detectGaps(seqs);
+
+      // ── GLOBAL out-of-order detection ──
+      // Walk entries in createdAt order; if an entry's seq is LOWER than a
+      // seq already seen, it was assigned out of booking order. This can
+      // happen if transactions commit out-of-order due to concurrency, or
+      // if backdated entries get a newer seq.
+      const outOfOrder: OutOfOrderEntry[] = [];
+      let maxSeqSoFar = 0;
+      for (const e of parsed) {
+        // parsed is sorted by createdAt asc (matches the query orderBy)
+        if (e.seq < maxSeqSoFar) {
+          outOfOrder.push({
+            voucherNumber: e.voucherNumber,
+            date: e.date.toISOString(),
+            expectedAfter: String(maxSeqSoFar),
+          });
+        }
+        if (e.seq > maxSeqSoFar) {
+          maxSeqSoFar = e.seq;
+        }
+      }
+
+      const yearDistribution: YearDistribution[] = [...yearCounts.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([year, count]) => ({ year, count }));
 
       const report: NumberingReport = {
-        totalChecked: entries.length,
-        yearBreakdown,
-        totalGaps,
-        totalDuplicates,
-        totalOutOfOrder,
+        totalChecked: parsed.length,
+        minSeq,
+        maxSeq,
+        expectedCount,
+        gaps,
+        duplicates,
+        outOfOrder,
+        totalGaps: gaps.reduce((sum, g) => sum + g.count, 0),
+        totalDuplicates: duplicates.length,
+        totalOutOfOrder: outOfOrder.length,
+        yearDistribution,
       };
 
       // Audit log the verification
@@ -321,21 +306,25 @@ export const GET = withGuard(
         metadata: {
           source: 'verify-numbering',
           endpoint: '/api/journal-entries/verify-numbering',
-          totalChecked: entries.length,
-          totalGaps,
-          totalDuplicates,
-          totalOutOfOrder,
+          totalChecked: parsed.length,
+          minSeq,
+          maxSeq,
+          totalGaps: report.totalGaps,
+          totalDuplicates: report.totalDuplicates,
+          totalOutOfOrder: report.totalOutOfOrder,
           unparseableCount,
-          ...requestMetadata(request),
         },
+        ...requestMetadata(request),
       });
 
       logger.info('[VERIFY-NUMBERING] Completed', {
         companyId: ctx.activeCompanyId,
-        totalChecked: entries.length,
-        totalGaps,
-        totalDuplicates,
-        totalOutOfOrder,
+        totalChecked: parsed.length,
+        minSeq,
+        maxSeq,
+        totalGaps: report.totalGaps,
+        totalDuplicates: report.totalDuplicates,
+        totalOutOfOrder: report.totalOutOfOrder,
         unparseableCount,
       });
 

@@ -248,13 +248,19 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
   // ──────────────── Computed stats ────────────────
 
   const stats = useMemo(() => {
-    if (!data) return { totalStatements: 0, matchedCount: 0, unmatchedCount: 0, suggestedCount: 0, totalAmount: 0 };
+    if (!data) return { totalStatements: 0, matchedCount: 0, unmatchedCount: 0, suggestedCount: 0, totalAmount: 0, unmatchedAmount: 0 };
 
     const allLines = data.bankStatements.flatMap((s) => s.lines);
     const matchedCount = allLines.filter((l) => l.reconciliationStatus === 'MATCHED' || l.reconciliationStatus === 'MANUAL').length;
     const unmatchedCount = allLines.filter((l) => l.reconciliationStatus === 'UNMATCHED').length;
     const suggestedCount = allLines.filter((l) => l.reconciliationStatus === 'AI_SUGGESTED').length;
     const totalAmount = allLines.reduce((sum, l) => sum + Number(l.amount), 0);
+    // Difference (unmatched amount) = sum of amounts for all lines that are
+    // not yet reconciled (UNMATCHED or AI_SUGGESTED). This is the amount that
+    // still needs to be matched against journal entries to balance the bank.
+    const unmatchedAmount = allLines
+      .filter((l) => l.reconciliationStatus === 'UNMATCHED' || l.reconciliationStatus === 'AI_SUGGESTED')
+      .reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
 
     return {
       totalStatements: data.bankStatements.length,
@@ -262,6 +268,7 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
       unmatchedCount,
       suggestedCount,
       totalAmount,
+      unmatchedAmount,
     };
   }, [data]);
 
@@ -1052,16 +1059,26 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
                     {language === 'da' ? 'Uafstemt' : 'Unmatched'}
                   </p>
                   <p className="text-lg sm:text-2xl font-bold text-red-600 dark:text-red-400 mt-0.5 sm:mt-1">
-                    {stats.unmatchedCount}
+                    {stats.unmatchedCount}{' '}
+                    <span className="text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400">
+                      {language === 'da' ? 'posteringer' : 'lines'}
+                    </span>
                   </p>
                 </div>
                 <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-full stat-icon-red flex items-center justify-center">
                   <XCircle className="h-4 w-4 sm:h-6 sm:w-6 text-red-600 dark:text-red-400" />
                 </div>
               </div>
-              <div className="mt-1.5 sm:mt-3 flex items-center text-xs sm:text-sm text-red-600 dark:text-red-400">
-                <XCircle className="h-3 w-3 sm:h-4 sm:w-4 mr-1" />
-                {language === 'da' ? 'Kræver handling' : 'Requires action'}
+              <div
+                className={`mt-1.5 sm:mt-3 flex items-center text-xs sm:text-sm font-mono ${
+                  stats.unmatchedAmount === 0
+                    ? 'text-green-600 dark:text-green-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                <ArrowUpDown className="h-3 w-3 sm:h-4 sm:w-4 mr-1" />
+                {language === 'da' ? 'Difference:' : 'Difference:'}{' '}
+                {tc(stats.unmatchedAmount)}
               </div>
             </CardContent>
           </Card>
@@ -1202,6 +1219,17 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
             ).length;
             const totalLines = statement.lines.length;
             const allMatched = totalLines > 0 && matchedLines === totalLines;
+            // Per-statement difference = closingBalance - openingBalance - sum(matched line amounts).
+            // When the bank is fully reconciled, this should be 0.
+            // A non-zero difference means matched journal entries don't yet explain
+            // the net change in the bank balance for this statement period.
+            const matchedAmountSum = statement.lines
+              .filter((l) => l.reconciliationStatus === 'MATCHED' || l.reconciliationStatus === 'MANUAL')
+              .reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+            const statementDifference =
+              (Number(statement.closingBalance) || 0) -
+              (Number(statement.openingBalance) || 0) -
+              matchedAmountSum;
 
             return (
               <Card
@@ -1246,6 +1274,21 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
                               >
                                 {matchedLines}/{totalLines}{' '}
                                 {language === 'da' ? 'afstemt' : 'matched'}
+                              </Badge>
+                              <Badge
+                                className={`text-[10px] font-mono ${
+                                  statementDifference === 0
+                                    ? 'bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20'
+                                    : 'bg-red-500/10 text-red-600 dark:bg-red-500/20 dark:text-red-400 border-red-500/20'
+                                }`}
+                                title={
+                                  language === 'da'
+                                    ? `Difference: slut-saldo − start-saldo − sum af afstemte beløb = ${tc(statementDifference)}`
+                                    : `Difference: closing − opening − matched amounts = ${tc(statementDifference)}`
+                                }
+                              >
+                                {language === 'da' ? 'Diff:' : 'Diff:'}{' '}
+                                {tc(statementDifference)}
                               </Badge>
                             </div>
                             <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-2">
@@ -1804,6 +1847,50 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
                   </div>
                 )}
               </div>
+
+              {/* Per-line difference: shows the gap between the bank line and
+                  the currently selected candidate. A difference of 0 means a
+                  perfect match; a non-zero difference is highlighted in red so
+                  the user is warned before confirming. */}
+              {selectedCandidateId && (() => {
+                const candidate = candidateLines.find((c) => c.id === selectedCandidateId);
+                if (!candidate) return null;
+                const bankAmount = Number(selectedBankLine?.amount) || 0;
+                const candidateAmount = Number(candidate.amount) || 0;
+                const lineDifference = bankAmount - candidateAmount;
+                const isZero = lineDifference === 0;
+                return (
+                  <div
+                    className={`rounded-lg p-3 flex items-center justify-between gap-3 ${
+                      isZero
+                        ? 'bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/20'
+                        : 'bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isZero ? (
+                        <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" />
+                      )}
+                      <span className="text-sm text-gray-700 dark:text-gray-300 font-medium truncate">
+                        {isZero
+                          ? (language === 'da' ? 'Perfekt match — difference er 0' : 'Perfect match — difference is 0')
+                          : (language === 'da' ? 'Difference (bank − finans) — ikke nul' : 'Difference (bank − journal) — non-zero')}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-mono font-semibold whitespace-nowrap ${
+                        isZero
+                          ? 'text-green-600 dark:text-green-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {language === 'da' ? 'Difference:' : 'Difference:'} {tc(lineDifference)}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

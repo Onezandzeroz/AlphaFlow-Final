@@ -61,6 +61,17 @@ interface Invoice {
   createdAt: string;
   /** 'INVOICE' (default) | 'CREDIT_NOTE' — drives button labels & dialog title */
   documentType?: string;
+  // R9: linked contact's e-invoicing endpoint info. Used to pick the
+  // correct routing scheme (CVR / GLN / SE / P-nummer) for the preflight
+  // participant lookup and to relax the "missing CVR" gate to a
+  // "missing ANY endpoint" gate.
+  contact?: {
+    id: string;
+    gln: string | null;
+    seNumber: string | null;
+    pNumber: string | null;
+    einvoiceEndpointScheme: string | null;
+  } | null;
 }
 
 interface CompanyInfo {
@@ -142,11 +153,11 @@ export function SendEInvoiceDialog({
 
   // ── Pre-flight participant reachability check ──
   // Runs when an e-invoice channel (SPROOM_AUTO/PEPPOL) is selected and the
-  // customer has a CVR. Always calls /api/sproom/participants (Sproom is
-  // the only Access Point). If the recipient is NOT on the
+  // customer has an endpoint identifier. Always calls /api/sproom/participants
+  // (Sproom is the only Access Point). If the recipient is NOT on the
   // Peppol/NemHandel network, we show a warning with a one-click switch
   // to PDF email.
-  const [preflightResult, setPreflightResult] = useState<{ exists: boolean; checkedCvr: string } | null>(null);
+  const [preflightResult, setPreflightResult] = useState<{ exists: boolean; checkedKey: string } | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [preflightDismissed, setPreflightDismissed] = useState(false);
 
@@ -162,36 +173,101 @@ export function SendEInvoiceDialog({
   //   - 'PEPPOL'      = Sproom Peppol (force Peppol BIS 3)
   // Both route through sproomClient.sendDocument() in processEInvoiceSend().
   const isEInvoiceChannel = channel === 'SPROOM_AUTO' || channel === 'PEPPOL';
+
+  // ── R9: scheme-aware recipient endpoint ──
+  // Erhvervsstyrelsen requires AlphaFlow to support all 4 endpoint types
+  // (CVR, GLN/EAN, SE, P-nummer). The contact's preferred scheme
+  // (contact.einvoiceEndpointScheme) determines which identifier we route
+  // to. The user can override the scheme via the dropdown — e.g. send to
+  // the GLN even though the contact defaults to CVR.
+  //
+  // We resolve the { scheme, identifier } pair from the contact's
+  // preferred scheme, falling back to CVR (invoice.customerCvr) when no
+  // contact is linked or the contact has no preference.
+  const contactEndpointScheme = invoice?.contact?.einvoiceEndpointScheme || null;
+  const [overrideScheme, setOverrideScheme] = useState<string | null>(null);
+  const activeScheme = overrideScheme || contactEndpointScheme || 'DK:CVR';
+
+  // Map the active scheme to the actual identifier value + a Peppol
+  // ISO-6523 ICD code (for display) + a NHR lookup scheme (for the
+  // preflight participant check).
+  const endpointInfo = (() => {
+    const cvr = invoice?.customerCvr || '';
+    switch (activeScheme) {
+      case 'DK:GLN':
+        return {
+          scheme: 'DK:GLN' as const,
+          nhrScheme: 'DK:GLN',
+          identifier: invoice?.contact?.gln || '',
+          peppolIcd: '0088',
+          label: 'GLN / EAN',
+        };
+      case 'DK:SE':
+        return {
+          scheme: 'DK:SE' as const,
+          nhrScheme: 'DK:SE',
+          identifier: invoice?.contact?.seNumber || '',
+          peppolIcd: '9901',
+          label: 'SE-nummer',
+        };
+      case 'DK:P':
+        return {
+          scheme: 'DK:P' as const,
+          nhrScheme: 'DK:P',
+          identifier: invoice?.contact?.pNumber || '',
+          peppolIcd: '9904',
+          label: 'P-nummer',
+        };
+      case 'DK:CVR':
+      default:
+        return {
+          scheme: 'DK:CVR' as const,
+          nhrScheme: 'DK:CVR',
+          identifier: cvr,
+          peppolIcd: '0184',
+          label: 'CVR',
+        };
+    }
+  })();
+
+  // R9: the gate is now "missing ANY endpoint" — block sending only if
+  // the resolved identifier for the active scheme is empty. The user can
+  // switch schemes via the dropdown to find one that's populated.
+  const hasEndpoint = !!endpointInfo.identifier && endpointInfo.identifier.trim() !== '';
+  const missingEndpoint = isEInvoiceChannel && !hasEndpoint;
   const showPreflightWarning =
     isEInvoiceChannel &&
     preflightResult?.exists === false &&
     !preflightDismissed &&
-    !!invoice?.customerCvr &&
+    hasEndpoint &&
     apConnected;
 
   // ── Pre-flight: check if the recipient can receive e-invoices ──
   // Only runs for e-invoice channels (SPROOM_AUTO/PEPPOL) when Sproom is
-  // connected and the customer has a CVR. Non-blocking: if it fails or
-  // says "not reachable", the user can still force the send.
-  const runPreflight = useCallback(async (cvr: string) => {
-    if (!cvr || !/^\d{8}$/.test(cvr)) return;
+  // connected and the customer has an endpoint identifier. Non-blocking:
+  // if it fails or says "not reachable", the user can still force the send.
+  const runPreflight = useCallback(async (nhrScheme: string, identifier: string) => {
+    if (!identifier || !identifier.trim()) return;
     setPreflightLoading(true);
     setPreflightDismissed(false);
+    const checkKey = `${nhrScheme}:${identifier.trim()}`;
     try {
-      // Sproom uses scheme "DK:CVR" for Danish CVR lookups. The route
-      // defaults sensibly when the scheme is omitted.
+      // R9: use the contact's preferred scheme (DK:CVR / DK:GLN / DK:SE /
+      // DK:P) for the NHR participant lookup, instead of hardcoding
+      // DK:CVR. The /api/sproom/participants route forwards the scheme
+      // to Sproom's participant lookup.
       const res = await fetch('/api/sproom/participants', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          scheme: 'DK:CVR',
-          identifier: cvr,
+          scheme: nhrScheme,
+          identifier: identifier.trim(),
           countryCode: 'DK',
         }),
       });
       if (res.ok) {
         const data = await res.json();
-        setPreflightResult({ exists: !!data.exists, checkedCvr: cvr });
+        setPreflightResult({ exists: !!data.exists, checkedKey: checkKey });
       } else {
         // On error, don't block — just don't show the warning
         setPreflightResult(null);
@@ -203,19 +279,22 @@ export function SendEInvoiceDialog({
     }
   }, []);
 
-  // Run preflight when channel or invoice changes (only for e-invoice channels)
+  // Run preflight when channel, invoice, or active scheme changes (only
+  // for e-invoice channels). Re-runs when the resolved endpoint key
+  // changes so switching schemes re-checks reachability.
   useEffect(() => {
-    if (isEInvoiceChannel && invoice?.customerCvr && apConnected) {
-      // Re-run only if the CVR changed or we haven't checked yet
-      if (preflightResult?.checkedCvr !== invoice.customerCvr) {
-        runPreflight(invoice.customerCvr);
+    if (isEInvoiceChannel && hasEndpoint && apConnected) {
+      const checkKey = `${endpointInfo.nhrScheme}:${endpointInfo.identifier.trim()}`;
+      if (preflightResult?.checkedKey !== checkKey) {
+        runPreflight(endpointInfo.nhrScheme, endpointInfo.identifier);
       }
     } else {
-      // Reset when switching to EMAIL channel or no CVR
+      // Reset when switching to EMAIL channel or no endpoint
       setPreflightResult(null);
       setPreflightDismissed(false);
     }
-  }, [channel, invoice?.customerCvr, isEInvoiceChannel, apConnected, preflightResult?.checkedCvr, runPreflight]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel, activeScheme, endpointInfo.identifier, endpointInfo.nhrScheme, isEInvoiceChannel, apConnected, hasEndpoint]);
 
   // ── Fetch XML preview (before early return) ──
   const handlePreviewXml = useCallback(async () => {
@@ -251,7 +330,16 @@ export function SendEInvoiceDialog({
         : `/api/invoices/${invoice.id}/send-einvoice`;
       const payload = isEmailChannel
         ? { language: isDa ? 'da' : 'en' }  // subject/message optional, defaults are fine
-        : { channel };
+        : {
+            channel,
+            // R9: forward the user's scheme override (if any) so the
+            // backend routes via the chosen endpoint type instead of the
+            // contact's default. Only sent when the user explicitly picked
+            // a different scheme in the dropdown.
+            ...(overrideScheme && overrideScheme !== contactEndpointScheme
+              ? { endpointScheme: overrideScheme }
+              : {}),
+          };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -356,11 +444,13 @@ export function SendEInvoiceDialog({
 
   // ── Warnings ──
   const isNotEnabled = !config?.enabled;
-  // For e-invoice channels: require CVR. For EMAIL channel: require email.
-  const missingCvr = isEInvoiceChannel && !invoice.customerCvr;
+  // R9: For e-invoice channels, require ANY endpoint identifier
+  // (CVR / GLN / SE / P-nummer) — not just CVR. `missingEndpoint` is
+  // computed above from the active scheme + contact info. For EMAIL
+  // channel: require email.
   const missingEmail = isEmailChannel && !invoice.customerEmail;
   // E-invoicing must be enabled only for e-invoice channels (EMAIL doesn't need it)
-  const canSend = (isEmailChannel || !isNotEnabled) && !missingCvr && !missingEmail;
+  const canSend = (isEmailChannel || !isNotEnabled) && !missingEndpoint && !missingEmail;
 
   return (
     <Dialog open={!!invoice} onOpenChange={(open) => !open && handleClose()}>
@@ -426,18 +516,18 @@ export function SendEInvoiceDialog({
               </div>
             )}
 
-            {/* Missing CVR warning (e-invoice channels only) */}
-            {missingCvr && !isNotEnabled && (
+            {/* Missing endpoint warning (e-invoice channels only) — R9 */}
+            {missingEndpoint && !isNotEnabled && (
               <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 p-4 flex items-start gap-3">
                 <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
-                    {isDa ? 'Modtager mangler CVR-nummer' : 'Recipient missing CVR number'}
+                    {isDa ? 'Modtager mangler e-faktura endpoint' : 'Recipient missing e-invoice endpoint'}
                   </p>
                   <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
                     {isDa
-                      ? 'E-faktura kræver et CVR-nummer for at identificere modtageren på Peppol/NemHandel. Tilføj kundens CVR-nummer, eller vælg \"E-mail (PDF)\" kanalen i stedet.'
-                      : 'E-invoicing requires a CVR number to identify the recipient on Peppol/NemHandel. Add the customer\'s CVR number, or choose the \"Email (PDF)\" channel instead.'
+                      ? `E-faktura kræver et modtager-endpoint (CVR, GLN/EAN, SE eller P-nummer). Den valgte scheme "${activeScheme}" har ingen værdi på kunden. Tilføj et endpoint på kontakten, vælg en anden scheme, eller vælg "E-mail (PDF)" kanalen.`
+                      : `E-invoicing requires a recipient endpoint (CVR, GLN/EAN, SE, or P-nummer). The selected scheme "${activeScheme}" has no value on the customer. Add an endpoint on the contact, choose a different scheme, or pick the "Email (PDF)" channel.`
                     }
                   </p>
                 </div>
@@ -472,8 +562,8 @@ export function SendEInvoiceDialog({
                   </p>
                   <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
                     {isDa
-                      ? `CVR ${invoice.customerCvr} er ikke registreret på Peppol/NemHandel-netværket. E-fakturaen vil blive afvist af ${apName}.`
-                      : `CVR ${invoice.customerCvr} is not registered on the Peppol/NemHandel network. The e-invoice will be rejected by ${apName}.`
+                      ? `${endpointInfo.label} ${endpointInfo.identifier} er ikke registreret på Peppol/NemHandel-netværket. E-fakturaen vil blive afvist af ${apName}.`
+                      : `${endpointInfo.label} ${endpointInfo.identifier} is not registered on the Peppol/NemHandel network. The e-invoice will be rejected by ${apName}.`
                     }
                   </p>
                   <div className="flex gap-2 mt-3">
@@ -576,12 +666,75 @@ export function SendEInvoiceDialog({
                       {isDa ? 'CVR' : 'CVR'}: {invoice.customerCvr}
                     </p>
                   )}
+                  {/* R9: show the contact's other endpoint identifiers */}
+                  {invoice.contact?.gln && (
+                    <p className="text-xs text-muted-foreground">
+                      GLN/EAN: {invoice.contact.gln}
+                    </p>
+                  )}
+                  {invoice.contact?.seNumber && (
+                    <p className="text-xs text-muted-foreground">
+                      {isDa ? 'SE-nr.' : 'SE'}: {invoice.contact.seNumber}
+                    </p>
+                  )}
+                  {invoice.contact?.pNumber && (
+                    <p className="text-xs text-muted-foreground">
+                      {isDa ? 'P-nr.' : 'P-nummer'}: {invoice.contact.pNumber}
+                    </p>
+                  )}
                   {invoice.customerEmail && (
                     <p className="text-xs text-muted-foreground truncate">{invoice.customerEmail}</p>
                   )}
                 </div>
               </div>
             </div>
+
+            {/* R9: Endpoint scheme selector (e-invoice channels only) */}
+            {!isSent && isEInvoiceChannel && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {isDa ? 'Modtager-endpoint' : 'Recipient endpoint'}
+                </label>
+                <Select
+                  value={activeScheme}
+                  onValueChange={(val) => setOverrideScheme(val)}
+                >
+                  <SelectTrigger className="bg-white dark:bg-white/5 border-gray-200 dark:border-white/10">
+                    <div className="flex items-center gap-2">
+                      <Building2 className="h-4 w-4 text-muted-foreground" />
+                      <SelectValue />
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="DK:CVR">
+                      <span>
+                        CVR{invoice.customerCvr ? ` — ${invoice.customerCvr}` : ''}
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="DK:GLN" disabled={!invoice.contact?.gln}>
+                      <span>
+                        GLN / EAN{invoice.contact?.gln ? ` — ${invoice.contact.gln}` : (isDa ? ' (ikke angivet)' : ' (not set)')}
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="DK:SE" disabled={!invoice.contact?.seNumber}>
+                      <span>
+                        SE-nummer{invoice.contact?.seNumber ? ` — ${invoice.contact.seNumber}` : (isDa ? ' (ikke angivet)' : ' (not set)')}
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="DK:P" disabled={!invoice.contact?.pNumber}>
+                      <span>
+                        P-nummer{invoice.contact?.pNumber ? ` — ${invoice.contact.pNumber}` : (isDa ? ' (ikke angivet)' : ' (not set)')}
+                      </span>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  {isDa
+                    ? `AlphaFlow understøtter alle 4 endpoint-typer (CVR, GLN/EAN, SE, P-nummer). Den valgte scheme bruges til routing på Peppol/NemHandel.${contactEndpointScheme ? ` Kontaktens standard er ${contactEndpointScheme}.` : ''}`
+                    : `AlphaFlow supports all 4 endpoint types (CVR, GLN/EAN, SE, P-nummer). The selected scheme is used for Peppol/NemHandel routing.${contactEndpointScheme ? ` Contact default is ${contactEndpointScheme}.` : ''}`}
+                </p>
+              </div>
+            )}
 
             {/* Channel selection */}
             {!isSent && (

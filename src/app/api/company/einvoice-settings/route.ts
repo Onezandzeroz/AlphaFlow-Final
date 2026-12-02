@@ -35,6 +35,9 @@ export const PUT = withGuard(guard.PUT!, async (request, ctx) => {
       'defaultChannel',
       'endpointId',
       'gln',
+      // R9: additional e-invoicing endpoint identifiers (SE + P-nummer).
+      'einvoiceSE',
+      'einvoicePNumber',
       'peppolAs4Id',
       'autoSendOnFinalize',
       'deliveryMode',

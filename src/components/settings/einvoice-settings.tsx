@@ -83,6 +83,11 @@ interface EInvoiceSettingsData {
   defaultChannel: string | null;
   endpointId: string | null;
   gln: string | null;
+  // R9: additional e-invoicing endpoint identifiers — Erhvervsstyrelsen
+  // requires AlphaFlow to support all 4 endpoint types (CVR, GLN/EAN, SE,
+  // P-nummer) for both sending and receiving.
+  einvoiceSE: string | null;
+  einvoicePNumber: string | null;
   peppolAs4Id: string | null;
   registrationNo: string | null;
   autoSendOnFinalize: boolean;
@@ -153,6 +158,9 @@ export function EInvoiceSettings({ user }: EInvoiceSettingsProps) {
   const [defaultChannel, setDefaultChannel] = useState('OIOUBL');
   const [endpointId, setEndpointId] = useState('');
   const [gln, setGln] = useState('');
+  // R9: SE number + P-nummer (additional e-invoicing endpoint identifiers)
+  const [seNumber, setSeNumber] = useState('');
+  const [pNumber, setPNumber] = useState('');
   const [peppolAs4Id, setPeppolAs4Id] = useState('');
   const [autoSendOnFinalize, setAutoSendOnFinalize] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<'manual' | 'automatic' | null>(null);
@@ -206,6 +214,8 @@ export function EInvoiceSettings({ user }: EInvoiceSettingsProps) {
         setDefaultChannel(data.defaultChannel || 'OIOUBL');
         setEndpointId(data.endpointId || '');
         setGln(data.gln || '');
+        setSeNumber(data.einvoiceSE || '');
+        setPNumber(data.einvoicePNumber || '');
         setPeppolAs4Id(data.peppolAs4Id || '');
         setAutoSendOnFinalize(data.autoSendOnFinalize);
         // Persistence fix: if the backend has no saved deliveryMode yet
@@ -535,6 +545,10 @@ export function EInvoiceSettings({ user }: EInvoiceSettingsProps) {
         deliveryMode,
         autoSendOnFinalize: isAutomatic ? autoSendOnFinalize : false,
         gln: gln || null,
+        // R9: persist SE number + P-nummer alongside GLN so the tenant
+        // can register all 4 endpoint types for receiving e-invoices.
+        einvoiceSE: seNumber || null,
+        einvoicePNumber: pNumber || null,
         peppolAs4Id: peppolAs4Id || null,
       };
 
@@ -1396,6 +1410,53 @@ export function EInvoiceSettings({ user }: EInvoiceSettingsProps) {
                   ? 'Global Location Number bruges af nogle offentlige institutioner til identifikation.'
                   : 'Global Location Number is used by some public institutions for identification.'}
               </p>
+            </div>
+
+            {/* ── R9: SE number + P-nummer ── */}
+            {/* Additional e-invoicing endpoint identifiers. Erhvervsstyrelsen
+                requires AlphaFlow to support all 4 endpoint types for both
+                sending AND receiving. These are registered as additional
+                NemHandel endpoints when the Sproom child company is created
+                (or re-registered via the "Tilmeld NemHandel" button). */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="einvoiceSE" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {isDa ? 'SE-nummer' : 'SE number'}
+                  <span className="text-muted-foreground ml-1 font-normal">({isDa ? 'frivilligt' : 'optional'})</span>
+                </Label>
+                <Input
+                  id="einvoiceSE"
+                  inputMode="numeric"
+                  value={seNumber}
+                  onChange={(e) => setSeNumber(e.target.value)}
+                  placeholder={isDa ? 'f.eks. 12345678' : 'e.g. 12345678'}
+                  className="h-10 bg-white dark:bg-white/5 border-gray-200 dark:border-white/10"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {isDa
+                    ? 'SE-nummer for selvstændige (CVR-registrerede enlige). 8 cifre.'
+                    : 'SE number for sole proprietors. 8 digits.'}
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="einvoicePNumber" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {isDa ? 'P-nummer' : 'P-nummer'}
+                  <span className="text-muted-foreground ml-1 font-normal">({isDa ? 'frivilligt' : 'optional'})</span>
+                </Label>
+                <Input
+                  id="einvoicePNumber"
+                  inputMode="numeric"
+                  value={pNumber}
+                  onChange={(e) => setPNumber(e.target.value)}
+                  placeholder={isDa ? 'f.eks. 1020340506' : 'e.g. 1020340506'}
+                  className="h-10 bg-white dark:bg-white/5 border-gray-200 dark:border-white/10"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {isDa
+                    ? 'Produktionsenhedsnummer (beliggenhedsnummer). 10 cifre.'
+                    : 'Production unit number (location number). 10 digits.'}
+                </p>
+              </div>
             </div>
 
             {/* ── Peppol AS4 ID ── */}

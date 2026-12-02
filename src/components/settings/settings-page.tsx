@@ -21,6 +21,7 @@ import { SystemMessagesTab } from '@/components/settings/system-messages-tab';
 import { AccessSettings } from '@/components/settings/access-settings';
 import { HermesSettings } from '@/components/settings/hermes-settings';
 import { EInvoiceSettings } from '@/components/settings/einvoice-settings';
+import { UserDetailsTab } from '@/components/settings/user-details-tab';
 import { toast } from '@/lib/hermes-toast';
 import { useAccessErrorHandler } from '@/hooks/use-access-error-handler';
 import {
@@ -40,6 +41,7 @@ import {
   Bot,
   FileSpreadsheet,
   Mail,
+  UserCircle,
 } from 'lucide-react';
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -256,6 +258,13 @@ export function SettingsPage({ user, onNavigate }: SettingsPageProps) {
       }} className="space-y-4 lg:space-y-6">
         <TabsList className="bg-white/80 dark:bg-[#1a1f1e]/80 backdrop-blur-sm border border-gray-200 dark:border-white/10 rounded-xl p-1">
           <TabsTrigger
+            value="account"
+            className="gap-2 rounded-lg data-[state=active]:bg-teal-50 data-[state=active]:text-[#0d9488] data-[state=active]:shadow-sm data-[state=active]:shadow-[#0d9488]/20 data-[state=active]:border data-[state=active]:border-[#0d9488]/20 transition-all relative"
+          >
+            <UserCircle className="h-4 w-4" />
+            <span className="hidden sm:inline">{language === 'da' ? 'Brugerdetaljer' : 'Account'}</span>
+          </TabsTrigger>
+          <TabsTrigger
             value="company"
             className="gap-2 rounded-lg data-[state=active]:bg-teal-50 data-[state=active]:text-[#0d9488] data-[state=active]:shadow-sm data-[state=active]:shadow-[#0d9488]/20 data-[state=active]:border data-[state=active]:border-[#0d9488]/20 transition-all relative"
           >
@@ -324,6 +333,11 @@ export function SettingsPage({ user, onNavigate }: SettingsPageProps) {
             </>
           )}
         </TabsList>
+
+        {/* ═══ ACCOUNT / USER DETAILS TAB ═══ */}
+        <TabsContent value="account" className="border-l-4 border-[#0d9488] dark:border-[#2dd4bf] pl-4">
+          <UserDetailsTab user={user} />
+        </TabsContent>
 
         {/* ═══ COMPANY PROFILE TAB ═══ */}
         <TabsContent value="company" className="border-l-4 border-[#0d9488] dark:border-[#2dd4bf] pl-4">

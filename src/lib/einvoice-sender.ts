@@ -71,6 +71,7 @@ export interface EInvoiceSending {
   recipientCvr: string | null;
   recipientEAN: string | null;
   recipientEndpointId: string | null;
+  recipientScheme: string | null;
   status: string;
   sentAt: string | null;
   deliveredAt: string | null;
@@ -95,6 +96,9 @@ export interface CompanyEInvoiceConfig {
   defaultChannel: string | null;
   endpointId: string | null;
   gln: string | null;
+  // R9: additional e-invoicing endpoint identifiers (CVR / GLN / SE / P).
+  einvoiceSE: string | null;
+  einvoicePNumber: string | null;
   peppolAs4Id: string | null;
   registrationNo: string | null;
   registeredAt: string | null;
@@ -207,6 +211,7 @@ function serializeSending(record: {
   recipientCvr: string | null;
   recipientEAN: string | null;
   recipientEndpointId: string | null;
+  recipientScheme: string | null;
   status: EInvoiceSendStatus;
   sentAt: Date | null;
   deliveredAt: Date | null;
@@ -233,6 +238,7 @@ function serializeSending(record: {
     recipientCvr: record.recipientCvr,
     recipientEAN: record.recipientEAN,
     recipientEndpointId: record.recipientEndpointId,
+    recipientScheme: record.recipientScheme,
     status: record.status as string,
     sentAt: record.sentAt?.toISOString() ?? null,
     deliveredAt: record.deliveredAt?.toISOString() ?? null,
@@ -305,6 +311,23 @@ function buildOIOUBLData(
     bankIban?: string | null;
   },
   format?: 'OIOUBL' | 'PEPPOL_BIS',
+  // Optional contact info used to determine the customer's e-invoicing
+  // endpoint scheme + identifier. When provided, the customer's
+  // endpointScheme/endpointId are derived from the contact's preferred
+  // scheme (CVR / GLN / SE / P-nummer). When omitted, falls back to
+  // CVR-based routing using invoice.customerCvr.
+  contact?: {
+    cvrNumber?: string | null;
+    gln?: string | null;
+    seNumber?: string | null;
+    pNumber?: string | null;
+    einvoiceEndpointScheme?: string | null;
+  } | null,
+  // R9: optional scheme override ('DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P')
+  // from the EInvoiceSending.recipientScheme field. When set, takes
+  // precedence over the contact's preferred scheme so the generated XML
+  // uses the same endpoint that was used for routing.
+  schemeOverride?: string | null,
 ): OIOUBLInvoiceData {
   // Parse line items from JSON
   const lines = (Array.isArray(invoice.lineItems) ? invoice.lineItems : []) as Array<{
@@ -322,6 +345,31 @@ function buildOIOUBLData(
   const subtotal = Number(invoice.subtotal) || 0;
   const vatTotal = Number(invoice.vatTotal) || 0;
   const total = Number(invoice.total) || 0;
+
+  // Resolve the customer's e-invoicing endpoint scheme + identifier from
+  // the contact's preferred scheme. Falls back to DK:CVR / 0184 (CVR)
+  // when the contact has no preference or no contact is provided.
+  // R9: the schemeOverride (from EInvoiceSending.recipientScheme) takes
+  // precedence over the contact's preferred scheme.
+  const contactScheme = schemeOverride || contact?.einvoiceEndpointScheme || null;
+  let customerEndpointScheme: string | undefined;
+  let customerEndpointId: string | undefined;
+  if (contactScheme === 'DK:GLN' || contactScheme === '0088') {
+    customerEndpointScheme = 'DK:GLN';
+    customerEndpointId = contact?.gln || undefined;
+  } else if (contactScheme === 'DK:SE') {
+    customerEndpointScheme = 'DK:SE';
+    customerEndpointId = contact?.seNumber || undefined;
+  } else if (contactScheme === 'DK:P') {
+    customerEndpointScheme = 'DK:P';
+    customerEndpointId = contact?.pNumber || undefined;
+  } else {
+    // DK:CVR (or no preference) — use CVR. endpointScheme left undefined
+    // so the OIOUBL generator applies its default ('DK:CVR' for OIOUBL,
+    // '0184' for Peppol BIS).
+    customerEndpointScheme = undefined;
+    customerEndpointId = undefined;
+  }
 
   return {
     invoiceId: invoice.invoiceNumber,
@@ -349,6 +397,12 @@ function buildOIOUBLData(
     },
     customer: {
       id: invoice.customerCvr || `CUST-${invoice.invoiceNumber}`,
+      // Scheme-aware endpoint — drives <cbc:EndpointID schemeID="..."> +
+      // <cac:PartyIdentification>. For GLN/SE/P the identifier value is
+      // the contact's GLN/SE/P-nummer (NOT the CVR). For CVR, left
+      // undefined so the generator uses its CVR default.
+      endpointScheme: customerEndpointScheme,
+      endpointId: customerEndpointId,
       name: invoice.customerName,
       streetAddress: invoice.customerAddress || undefined,
       city: undefined,
@@ -502,8 +556,16 @@ export async function queueEInvoiceSend(params: {
   companyId: string;
   userId: string;
   channel: EInvoiceSendChannel;
+  /**
+   * R9: Optional endpoint scheme override
+   * ('DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P'). When set, the send is
+   * routed via this scheme instead of the contact's preferred scheme
+   * (contact.einvoiceEndpointScheme). Lets the user pick a different
+   * endpoint type at send time from the send-e-invoice dialog.
+   */
+  endpointScheme?: string;
 }): Promise<EInvoiceSending> {
-  const { invoiceId, companyId, userId, channel } = params;
+  const { invoiceId, companyId, userId, channel, endpointScheme: schemeOverride } = params;
 
   try {
     // 1. Validate company has e-invoicing enabled
@@ -561,21 +623,79 @@ export async function queueEInvoiceSend(params: {
       throw new Error(`Invoice not found: ${invoiceId}`);
     }
 
-    // 3. Determine recipient endpoint ID
-    const recipientCvr = invoice.customerCvr;
-    const recipientEndpointId = recipientCvr ? `0184:${recipientCvr}` : null;
+    // 3. Determine recipient endpoint from Contact's preferred scheme.
+    //
+    // Erhvervsstyrelsen requires AlphaFlow to support all 4 endpoint
+    // types for BOTH sending and receiving:
+    //   • CVR       (DK:CVR / 0184) — Danish Central Business Register
+    //   • GLN/EAN   (DK:GLN / 0088) — Global Location Number
+    //   • SE        (DK:SE / 9901)  — SE number (sole proprietors)
+    //   • P-nummer  (DK:P  / 9904)  — Production unit
+    //
+    // The contact's `einvoiceEndpointScheme` field records which scheme
+    // the contact prefers for receiving e-invoices. We resolve the
+    // routing identifier accordingly. When no contact is linked, or the
+    // contact has no preference, we fall back to the invoice's CVR.
+    const contact = invoice.contactId
+      ? await db.contact.findFirst({
+          where: { id: invoice.contactId },
+          select: {
+            cvrNumber: true,
+            gln: true,
+            seNumber: true,
+            pNumber: true,
+            einvoiceEndpointScheme: true,
+          },
+        })
+      : null;
 
-    // 3b. Validate that the recipient has a CVR number for Peppol/NemHandel routing
-    if (!recipientCvr || !recipientCvr.trim()) {
+    let recipientScheme = 'DK:CVR';
+    let recipientId = invoice.customerCvr || '';
+
+    // R9: a user-selected scheme override (from the send-e-invoice dialog)
+    // takes precedence over the contact's preferred scheme.
+    const effectiveScheme = schemeOverride || contact?.einvoiceEndpointScheme || null;
+
+    if (effectiveScheme) {
+      recipientScheme = effectiveScheme;
+      switch (effectiveScheme) {
+        case 'DK:GLN':
+        case '0088':
+          recipientId = contact?.gln || '';
+          break;
+        case 'DK:SE':
+          recipientId = contact?.seNumber || '';
+          break;
+        case 'DK:P':
+          recipientId = contact?.pNumber || '';
+          break;
+        case 'DK:CVR':
+        default:
+          recipientId = contact?.cvrNumber || invoice.customerCvr || '';
+          recipientScheme = 'DK:CVR';
+          break;
+      }
+    }
+
+    // 3b. Validate: the recipient MUST have a non-empty endpoint
+    // identifier of SOME scheme (CVR / GLN / SE / P). We no longer
+    // hard-require CVR specifically.
+    if (!recipientId || !recipientId.trim()) {
       throw new Error(
-        'Kunden har intet CVR-nummer. For at sende en e-faktura via Peppol/NemHandel skal kunden have et gyldigt CVR-nummer. Tilføj CVR-nummeret på kunden før du sender.'
+        'Kunden har intet e-faktura endpoint (CVR/GLN/SE/P). Tilføj endpoint på kunden før du sender.'
       );
     }
-    if (!/^\d{8}$/.test(recipientCvr.trim())) {
-      throw new Error(
-        `Kundens CVR-nummer "${recipientCvr}" er ugyldigt. Et dansk CVR-nummer skal være præcis 8 cifre.`
-      );
-    }
+
+    // Map the NemHandel DK:* scheme to the Peppol ISO 6523 ICD code
+    // used in the recipientEndpointId (for Peppol AS4 routing).
+    const peppolScheme =
+      recipientScheme === 'DK:CVR' ? '0184'
+      : recipientScheme === 'DK:GLN' || recipientScheme === '0088' ? '0088'
+      : recipientScheme === 'DK:SE' ? '9901'
+      : recipientScheme === 'DK:P' ? '9904'
+      : '0184';
+    const recipientEndpointId = `${peppolScheme}:${recipientId.trim()}`;
+    const recipientCvr = invoice.customerCvr;
 
     // 4. Determine format based on channel
     const format = channelToFormat(channel);
@@ -625,7 +745,10 @@ export async function queueEInvoiceSend(params: {
         format,
         recipientName: invoice.customerName,
         recipientCvr,
-        recipientEAN: null,
+        recipientEAN: recipientScheme === 'DK:GLN' || recipientScheme === '0088'
+          ? recipientId
+          : null,
+        recipientScheme,
         recipientEndpointId,
         status: EInvoiceSendStatus.PENDING,
         sentBy: userId,
@@ -661,6 +784,7 @@ export async function queueEInvoiceSend(params: {
       metadata: {
         messageId,
         recipientEndpointId,
+        recipientScheme,
       },
     });
 
@@ -716,6 +840,7 @@ export async function processEInvoiceSend(sendingId: string): Promise<void> {
             documentType: true,
             originalInvoiceId: true,
             originalInvoice: { select: { invoiceNumber: true } },
+            contactId: true,
           },
         },
         company: {
@@ -775,8 +900,9 @@ export async function processEInvoiceSend(sendingId: string): Promise<void> {
     // invoice's number from the originalInvoice relation so it can be
     // surfaced in cac:BillingReference (OIOUBL type 381).
     //
-    // Sproom accepts raw OIOUBL XML with the customer's real CVR as the
-    // routing endpoint — no sandbox test-receiver override needed.
+    // Sproom accepts raw OIOUBL XML with the customer's real endpoint
+    // (CVR / GLN / SE / P-nummer) as the routing identifier — no
+    // sandbox test-receiver override needed.
     const invoiceInput = {
       ...sending.invoice,
       originalInvoiceNumber: sending.invoice.originalInvoice?.invoiceNumber ?? null,
@@ -789,7 +915,31 @@ export async function processEInvoiceSend(sendingId: string): Promise<void> {
     const sendFormat = (sending.format === 'PEPPOL_BIS' ? 'PEPPOL_BIS' : 'OIOUBL') as
       | 'OIOUBL'
       | 'PEPPOL_BIS';
-    const invoiceData = buildOIOUBLData(invoiceInput, sending.company, sendFormat);
+    // Resolve the linked Contact to determine the customer's preferred
+    // e-invoicing endpoint scheme (CVR / GLN / SE / P). Falls back to
+    // CVR-based routing when no contact is linked.
+    const sendingContact = sending.invoice.contactId
+      ? await db.contact.findFirst({
+          where: { id: sending.invoice.contactId },
+          select: {
+            cvrNumber: true,
+            gln: true,
+            seNumber: true,
+            pNumber: true,
+            einvoiceEndpointScheme: true,
+          },
+        })
+      : null;
+    // R9: pass the stored recipientScheme (which reflects any user
+    // override from the send-e-invoice dialog) so the generated XML uses
+    // the same endpoint that was used for Peppol/NemHandel routing.
+    const invoiceData = buildOIOUBLData(
+      invoiceInput,
+      sending.company,
+      sendFormat,
+      sendingContact,
+      sending.recipientScheme,
+    );
     const xmlContent = generateOIOUBL(invoiceData);
 
     logger.info('[EINVOICE_SEND] Generated OIOUBL XML', {
@@ -1436,6 +1586,8 @@ export async function getCompanyEInvoiceSettings(
       einvoiceDefaultChannel: true,
       einvoiceEndpointId: true,
       einvoiceGLN: true,
+      einvoiceSE: true,
+      einvoicePNumber: true,
       einvoicePeppolAs4Id: true,
       einvoiceRegistrationNo: true,
       einvoiceRegisteredAt: true,
@@ -1457,6 +1609,8 @@ export async function getCompanyEInvoiceSettings(
     defaultChannel: enumToChannelAlias(company.einvoiceDefaultChannel),
     endpointId: company.einvoiceEndpointId ?? null,
     gln: company.einvoiceGLN ?? null,
+    einvoiceSE: company.einvoiceSE ?? null,
+    einvoicePNumber: company.einvoicePNumber ?? null,
     peppolAs4Id: company.einvoicePeppolAs4Id ?? null,
     registrationNo: company.einvoiceRegistrationNo ?? null,
     registeredAt: company.einvoiceRegisteredAt?.toISOString() ?? null,
@@ -1503,6 +1657,13 @@ export async function updateCompanyEInvoiceSettings(
   if (settings.gln !== undefined) {
     updateData.einvoiceGLN = settings.gln;
   }
+  // R9: persist SE number + P-nummer.
+  if (settings.einvoiceSE !== undefined) {
+    updateData.einvoiceSE = settings.einvoiceSE;
+  }
+  if (settings.einvoicePNumber !== undefined) {
+    updateData.einvoicePNumber = settings.einvoicePNumber;
+  }
   if (settings.peppolAs4Id !== undefined) {
     updateData.einvoicePeppolAs4Id = settings.peppolAs4Id;
   }
@@ -1525,6 +1686,8 @@ export async function updateCompanyEInvoiceSettings(
       einvoiceDefaultChannel: true,
       einvoiceEndpointId: true,
       einvoiceGLN: true,
+      einvoiceSE: true,
+      einvoicePNumber: true,
       einvoicePeppolAs4Id: true,
       einvoiceRegistrationNo: true,
       einvoiceRegisteredAt: true,
@@ -1542,6 +1705,8 @@ export async function updateCompanyEInvoiceSettings(
     defaultChannel: enumToChannelAlias(company.einvoiceDefaultChannel),
     endpointId: company.einvoiceEndpointId ?? null,
     gln: company.einvoiceGLN ?? null,
+    einvoiceSE: company.einvoiceSE ?? null,
+    einvoicePNumber: company.einvoicePNumber ?? null,
     peppolAs4Id: company.einvoicePeppolAs4Id ?? null,
     registrationNo: company.einvoiceRegistrationNo ?? null,
     registeredAt: company.einvoiceRegisteredAt?.toISOString() ?? null,

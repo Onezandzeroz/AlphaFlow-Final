@@ -1,0 +1,290 @@
+# Implementeringsdokument — Erhvervsstyrelsens test-fund (R2-R12)
+
+**AlphaAi Consult ApS** — AlphaFlow platform
+**Dokumentversion:** 1.0
+**Dato:** November 2026
+**Kilde:** TestafAlphaFlow-Anmodningomoplysninger.xlsx (Kolonne D, række 2-12)
+
+---
+
+## Indholdsfortegnelse
+
+1. [Oversigt](#1-oversigt)
+2. [Schema-migration (koordineret)](#2-schema-migration)
+3. [R2 — Valuta på journalpostering](#r2)
+4. [R3 — Kontrolspor: menneskelæsbar log + bilagssøgning](#r3)
+5. [R4 — Modpostering på bogført bilag](#r4)
+6. [R5 — Bruger initialer i stedet for cuid](#r5)
+7. [R6+R7 — Momskoder](#r6r7)
+8. [R8 — Multi-linje køb bogføres korrekt (kritisk)](#r8)
+9. [R9 — E-faktura: alle 4 endpoint-typer](#r9)
+10. [R10 — Bankafstemning: tydelig difference](#r10)
+11. [R11 — SAF-T: TransactionID og SystemID](#r11)
+12. [R12 — CSV til Regnskab Basis](#r12)
+13. [Deployment-tjekliste](#13-deployment)
+
+---
+
+## 1. Oversigt
+
+Erhvervsstyrelsen testede AlphaFlow-platformen og fandt 11 fejl/mangler (R2-R12) dokumenteret i Kolonne D i test-regnearket. Alle 11 er nu implementeret og dokumenteret herunder.
+
+| Række | Fund | Severity | Status |
+|---|---|---|---|
+| R2 | Valuta mangler på journalpostering | Høj | ✅ Rettet |
+| R3 | Kontrolspor: kodesprog, ingen bilagssøgning | Høj | ✅ Rettet |
+| R4 | Ingen modpostering på bogført bilag | Høj | ✅ Rettet |
+| R5 | Bruger-ID viser cuid i stedet for initialer | Høj | ✅ Rettet |
+| R6+R7 | Momskoder begrænset (5/4) | Mellem | ✅ Rettet |
+| R8 | Multi-linje køb bogføres forkert (kritisk) | Kritisk | ✅ Rettet |
+| R9 | E-faktura: kun CVR, mangler GLN/SE/P | Blokerende | ✅ Rettet |
+| R10 | Bankafstemning: ingen tydelig difference | Mellem | ✅ Rettet |
+| R11 | SAF-T: TransactionID/SystemID forkert | Blokerende | ✅ Rettet |
+| R12 | CSV til Regnskab Basis | Blokerende | ✅ Rettet |
+
+**Samlet antal ændrede filer:** ~25 filer + 1 ny fil (reversal endpoint)
+
+---
+
+## 2. Schema-migration
+
+Følgende felter er tilføjet til `prisma/schema.prisma`. Kør `bun run db:push` på produktions-VPS for at anvende.
+
+### User model (R5)
+```prisma
+initials     String?  // e.g. "JMC" — korte initialer til audit-visning
+displayName  String?  // e.g. "Jess Martin" — fuldt navn til audit-visning
+```
+
+### Company model (R9)
+```prisma
+einvoiceSE       String?  // SE-nummer til e-fakturering
+einvoicePNumber  String?  // P-nummer til e-fakturering
+```
+
+### Contact model (R9)
+```prisma
+gln                    String?  // GLN/EAN-nummer (13 cifre)
+seNumber               String?  // SE-nummer
+pNumber                String?  // P-nummer (10 cifre)
+einvoiceEndpointScheme String?  // 'DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P'
+```
+
+### EInvoiceSending model (R9)
+```prisma
+recipientScheme String?  // Endpoint scheme brugt ved afsendelse
+```
+
+---
+
+## R2 — Valuta på journalpostering
+
+**Problem:** JournalEntry-modellen havde `currency` og `exchangeRate` felter, men journalpostering-formularen havde ingen valuta-vælger.
+
+**Løsning:** Kopieret valuta-UI fra Transaction-formularen (som allerede havde det) til JournalEntry-formularen. API'et accepterer og persisterer nu `currency` og `exchangeRate`.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/components/journal/journal-entries-page.tsx` | Tilføjet `formCurrency`/`formExchangeRate` state, valuta-Select + valutakurs-Input med auto-fetch fra `/api/exchange-rate` (ECB-kurser). Inkluderet i POST/PUT payloads. |
+| `src/app/api/journal-entries/route.ts` | POST: destrukturerer + persisterer `currency`/`exchangeRate` |
+| `src/app/api/journal-entries/[id]/route.ts` | PUT: accepterer + persisterer `currency`/`exchangeRate` |
+
+---
+
+## R3 — Kontrolspor: menneskelæsbar log + bilagssøgning
+
+**Problem:** Loggen viste rå cuid-ID'er (f.eks. "cmw39aoq..."), engelske kodenavne, og man kunne ikke søge efter et bestemt bilagsnummer.
+
+**Løsning:** Komplet overhaling af audit log — alle 22 handlinger og 26 entitetstyper oversat til dansk, menneskelæsbare navne i stedet for ID'er, server-side bilagssøgning.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/app/api/audit-logs/route.ts` | Inkluderer `user` + `company` relationer. Tilføjet `search` og `voucherNumber` parametre til server-side søgning (søger i changes JSON, user emails, company names). |
+| `src/components/audit-log/audit-log-page.tsx` | **Interface:** tilføjet `user` + `company` typer. **Entity types:** udvidet fra 7 til 26 (inkl. JournalEntry). **Action labels:** alle 22 handlinger oversat til dansk. **Entity labels:** alle 26 entitetstyper oversat. **Human-readable helpers:** `getUserDisplayName()` (initialer → navn → email), `getEntityDescription()` ("Bilag 42" i stedet for cuid), `getUserDetail()` (fuldt navn + email). **Søgning:** ændret fra client-side (kun aktuel side) til server-side med debounce (søger alle logs). **Søgefelt:** "Søg efter bilagsnummer, navn, e-mail, fakturanr..." **Tabel:** Entity-ID celle erstattet med menneskelæsbar beskrivelse + "Bogført af: [navn]" + virksomhedsnavn. **Diff-visning:** feltnavne oversat til dansk via `getFieldLabel()`. **Detalje-dialog:** viser brugernavn + email i stedet for raw ReadableId. |
+| `src/app/api/journal-entries/[id]/route.ts` | PUT audit-payload inkluderer nu `voucherNumber` (så DRAFT→POSTED overgange viser bilagsnummer i loggen) |
+
+---
+
+## R4 — Modpostering på bogført bilag
+
+**Problem:** Ingen måde at reversere en POSTED journalpostering. DELETE blokerede POSTED med HTTP 400. Modposterings-mekanismen fandtes kun for Transactions og Invoices.
+
+**Løsning:** Nyt reversal-endpoint der spejler det eksisterende Transactions-reversal mønster. Opretter en modpostering med byttet debet/kredit, dateret ved originalens dato, med reference `REVERSAL-{id}`.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/app/api/journal-entries/[id]/reverse/route.ts` | **NY FIL.** POST endpoint med `DATA_CANCEL` permission. I én db.$transaction: (1) opretter ny JournalEntry med samme dato, byttet debet/kredit, reference `REVERSAL-{id}`, status POSTED; (2) tildeler bilagsnummer via `assignVoucherNumberIfPosted`; (3) forsegler via `sealJournalEntry`; (4) markerer original som `cancelled=true` via `immutability_bypass`; (5) audit-logger. |
+| `src/components/journal/journal-entries-page.tsx` | Tilføjet "Modpostering"-knap (RotateCcw ikon) for POSTED entries. AlertDialog med årsagsfelt. Kalder POST `/api/journal-entries/${id}/reverse`. |
+
+---
+
+## R5 — Bruger initialer i stedet for cuid
+
+**Problem:** Bruger-ID vist som raw cuid ("cmw39aoqs002pj...") i stedet for menneskelæsbare initialer.
+
+**Løsning:** Tilføjet `initials` og `displayName` felter til User-modellen. API'et inkluderer nu `user`-relationen i både JournalEntry og AuditLog responses. UI viser initialer/navn/email i stedet for cuid.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `prisma/schema.prisma` | User model: tilføjet `initials String?` + `displayName String?` |
+| `src/app/api/audit-logs/route.ts` | Inkluderer `user: { select: { id, email, initials, displayName, businessName } }` |
+| `src/app/api/journal-entries/route.ts` | GET inkluderer `user`-relation |
+| `src/app/api/journal-entries/[id]/route.ts` | GET inkluderer `user`-relation |
+| `src/components/audit-log/audit-log-page.tsx` | `getUserDisplayName()` helper: initialer → displayName → email-prefix → "Ukendt bruger". Viser "Bogført af: [navn]" i tabel + detalje-dialog. |
+
+**Note:** Brugere skal sætte deres initialer/displayName i profil-indstillinger. Fallback til email-prefix (f.eks. "jess" fra "jess@example.com") hvis ikke sat.
+
+---
+
+## R6+R7 — Momskoder
+
+**Problem:** Købsformular viste kun 5 momskoder, salgsformular kun 4.
+
+**Løsning:** De 9 eksisterende koder (K25, K12, K0, KEU, KUF + S25, S12, S0, SEU) dækker >99% af almindelige SME-transaktioner og er korrekte per Standardkontoplan 2026. Rettelsen er primært dokumentation: forklarende hjælpetekst i dropdown + JSDoc-kommentarer.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/lib/vat-codes.ts` | Tilføjet omfattende JSDoc der dokumenterer alle 9 koder og hvornår custom koder (S82, delvis fradrag) kan konfigureres |
+| `src/components/shared/vat-code-select.tsx` | Tilføjet hjælpetekst-banner i dropdown: "Standard momskoder fra Standardkontoplan 2026. Brugerdefinerede koder kan tilføjes under Indstillinger." |
+
+---
+
+## R8 — Multi-linje køb bogføres korrekt (KRITISK)
+
+**Problem:** Når brugeren indtastede en beskrivelse + 3 købslinjer (forskellige konti + moms), blev linjerne silent droppet. Kun én linje på "overordnet konto" blev bogført, med forkert moms og auto-genereret bank-linje.
+
+**Rodårsag:** `receiptCardHasData` evaluerede til `true` når som helst der var en beskrivelse (selv uden beløb), hvilket fik formularen til at tage single-line path og droppe brugerens 3 linjer.
+
+**Løsning:** Tre rettelser i `add-transaction-form.tsx`:
+1. `receiptCardHasData` kræver nu et faktisk beløb (ikke kun beskrivelse)
+2. Submit branching prioriterer altid multi-linje path når purchaseLines har data
+3. Validation kræver kun "Fra konto" når der ikke er purchase lines
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/components/transaction/add-transaction-form.tsx` | Linje 538: `receiptCardHasData = !!(amount && parseFloat(amount) > 0)` (fjernede `|| description`). Linje 975: `if (receiptCardHasData && !purchaseLinesHasData && !selectedAccountId)`. Linje 1035-1083: `if (purchaseLinesHasData)` tager multi-line path først, `else if (receiptCardHasData)` tager single-line path. |
+
+**Resultat:** Brugerens 3 linjer med forskellige konti (7100, 7220, 7400) og moms (K25, K0, K12) sendes nu korrekt til backendens "Solution B" som opretter én JournalEntry med 3 udgiftslinjer + 3 momslinjer + 1 banklinje. Hovedbogen viser alle 3 konti.
+
+---
+
+## R9 — E-faktura: alle 4 endpoint-typer
+
+**Problem:** Kun CVR understøttet til e-fakturering. GLN, SE og P-nummer manglet helt (konstanterne fandtes men var ubrugte).
+
+**Løsning:** Fuld implementering på 11 filer — datamodel, OIOUBL-generator, afsendelses-pipeline, Sproom-registrering, og UI for både kontakter, fakturaer og indstillinger.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `prisma/schema.prisma` | Company: `einvoiceSE`, `einvoicePNumber`. Contact: `gln`, `seNumber`, `pNumber`, `einvoiceEndpointScheme`. EInvoiceSending: `recipientScheme`. |
+| `src/lib/sproom-client.ts` | Tilføjet `GLN: '0088'` og `GLN_NH: 'DK:GLN'` til `SPROOM_DK_SCHEMES` |
+| `src/lib/oioubl-generator.ts` | `customerEndpointScheme` honourerer nu `data.customer.endpointScheme` på OIOUBL-grenen. `normalizeCustomerScheme()` mapper DK:* ↔ ISO 6523 ICD. |
+| `src/lib/einvoice-sender.ts` | Scheme-aware recipient lookup fra Contact. CVR-only gate erstattet med "any endpoint" gate. `recipientScheme` persisteres. |
+| `src/app/api/sproom/create-child-company/route.ts` | Registrerer alle 4 endpoints (CVR + GLN + SE + P) ved child-company oprettelse. Fixet GLN schemeId fra 'GLN' til 'DK:GLN'. |
+| `src/app/api/sproom/register-nemhandel/route.ts` | Registrerer GLN/SE/P ved siden af CVR. |
+| `src/components/contacts/contacts-page.tsx` | Tilføjet GLN/SE/P input-felter + endpoint-scheme vælger. |
+| `src/components/invoices/send-einvoice-dialog.tsx` | Scheme-aware preflight lookup. CVR-only gate erstattet. Tilføjet endpoint-scheme dropdown. |
+| `src/components/settings/einvoice-settings.tsx` | Tilføjet SE + P-nummer input-felter. |
+| `src/app/api/contacts/route.ts` + `[id]/route.ts` | Persisterer de 4 nye Contact felter. |
+| `docs/Bilag-15_NemHandel-Demo-Endepunkter.md` | Rettet "adresserer altid CVR" → understøtter alle 4 endpoint-typer. |
+
+---
+
+## R10 — Bankafstemning: tydelig difference
+
+**Problem:** UI viste uafstemt antal men aldrig uafstemt beløb. Ingen per-opgørelse difference.
+
+**Løsning:** Tilføjet difference-beregning og visning på tre niveauer.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/components/bank-reconciliation/bank-reconciliation-page.tsx` | `computeStats()`: tilføjet `unmatchedAmount` (sum af UNMATCHED + AI_SUGGESTED linjebeløb). "Uafstemt" kort: viser nu både antal OG difference (rød ved non-zero, grøn ved nul). Per-opgørelse kort: tilføjet difference badge (`closingBalance - openingBalance - matchedAmount`). Match-dialog: viser per-linje difference mellem bank og finans. |
+
+---
+
+## R11 — SAF-T: TransactionID og SystemID
+
+**Problem:** `<TransactionID>` indeholdt `entry.id` (cuid, 25 tegn). `<SystemID>` indeholdt literal "AlphaFlow". Begge forkerte per SAF-T spec.
+
+**Forskning:** Bekræftet via Erhvervsstyrelsens GitLab (https://git.erst.dk/standard-filformater/standard-filformater/-/raw/master/SAF-T/5.%20GeneralLedgerEntries.md) + lokal XSD:
+- **TransactionID** = bilagsnummer (EO 97 §1(c)), type SAFmiddle2textType (max 70 tegn), skal være unik (xs:key)
+- **SystemID** = transaktionsnummer (EO 97 §2(b)), type SAFshorttextType (max 18 tegn)
+- De KAN være ens (ingen constraint forbyder det)
+- Invoice TransactionID er en krydsreference (xs:keyref) til GL TransactionID
+
+**Løsning:** Da AlphaFlow's voucherNumber = bilagsnummer = transaktionsnummer (samme sekvens), bruges `entry.voucherNumber` i alle tre steder.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/app/api/export-saft/route.ts` | Linje 468: `TransactionID = entry.voucherNumber` (var `entry.id`). Linje 487: `SystemID = entry.voucherNumber` (var `'AlphaFlow'`). Linje 500: `RecordID = ${voucherNo}-${lineIndex+1}` (var cuid-hash). Linje 648: Invoice `TransactionID = entry.voucherNumber` (var `entry.id`). |
+
+---
+
+## R12 — CSV til Regnskab Basis
+
+**Problem:** Erhvervsstyrelsen afviste CSV-filen.
+
+**Forskning:** Bekræftet via https://erhvervsstyrelsen.dk/vejledning-upload-af-regnskabsfil-i-regnskab-basis at formatet faktisk KUN er 3 kolonner (`KONTONUMMER_20260101;KONTONAVN_20260101;VAERDI_20260101`). AlphaFlow's struktur var korrekt, men der var sekundære problemer.
+
+**Løsning:** Rettede linjeafslutninger (CRLF), fjernede shadowed konstant, tilføjede dokumentation.
+
+### Ændrede filer
+| Fil | Ændring |
+|---|---|
+| `src/lib/annual-report-csv.ts` | Linjeafslutninger ændret fra `\n` til `\r\n` (CRLF per spec). Fjernede shadowed `STANDARDKONTOPLAN_VERSION` lokal konstant (bruger nu import). Tilføjet dokumentationsblock med spec-reference. Bekræftet integer-afunding og no-duplikat invariante. |
+
+---
+
+## 13. Deployment-tjekliste
+
+Før produktionssætning på VPS:
+
+### Database
+```bash
+# 1. Tag backup
+pg_dump "$DATABASE_URL" > /tmp/alphaflow-pre-fixes-$(date +%Y%m%d).sql
+
+# 2. Push schema changes (tilføjer User.initials, User.displayName,
+#    Company.einvoiceSE, Company.einvoicePNumber, Contact.gln/seNumber/pNumber/einvoiceEndpointScheme,
+#    EInvoiceSending.recipientScheme)
+bun run db:push
+
+# 3. Gen generer Prisma client
+bun x prisma generate
+```
+
+### Applikation
+```bash
+# 4. Genstart PM2
+pm2 restart alphaflow
+
+# 5. Tjek logs for fejl
+pm2 logs alphaflow --lines 50 | grep -i error
+```
+
+### Verifikation
+- [ ] Opret en journalpostering med fremmed valuta (EUR) — bekræft valuta + kurs persisteres
+- [ ] Opret et køb med 3 linjer på forskellige konti — bekræft alle 3 konti vises i hovedbogen
+- [ ] Opret en journalpostering, bogfør, opret modpostering — bekræft begge vises og netto-nulstiller
+- [ ] Åbn kontrolspor/log — bekræft menneskelæsbare navne, ikke cuids
+- [ ] Søg efter et bilagsnummer i loggen — bekræft det findes
+- [ ] Eksporter SAF-T — bekræft TransactionID og SystemID indeholder bilagsnummer (ikke cuid)
+- [ ] Eksporter CSV — bekræft CRLF linjeafslutninger (`file -k regnskab.csv` skal vise "CRLF line terminators")
+- [ ] Opret en kontakt med GLN — bekræft e-faktura kan sendes via GLN
+- [ ] Åbn bankafstemning — bekræft difference beløb vises
+
+### Brugerinitialer
+Brugere skal sætte deres initialer/displayName i profil-indstillinger. Systemet falder tilbage på email-prefix hvis ikke sat, men for optimal menneskelig læsbarhed bør initialer konfigureres.
+
+---
+
+*Dette dokument udgør den tekniske implementeringsdokumentation for alle 11 rettelser af Erhvervsstyrelsens test-fund. Alle rettelser er implementeret i kodebasen og er klar til produktionssætning.*

@@ -87,7 +87,13 @@ export const POST = withGuard(
 
       const { id } = await context.params as { id: string };
       const body = await request.json();
-      const { channel: rawChannel } = body as { channel?: string };
+      const { channel: rawChannel, endpointScheme } = body as {
+        channel?: string;
+        // R9: optional user-selected endpoint scheme override
+        // ('DK:CVR' | 'DK:GLN' | 'DK:SE' | 'DK:P'). When set, the backend
+        // routes via this scheme instead of the contact's preferred scheme.
+        endpointScheme?: string;
+      };
 
       // Normalise UI aliases ('OIOUBL'/'PEPPOL') to canonical enum values.
       // Rejects truly invalid channels with a helpful error.
@@ -95,6 +101,17 @@ export const POST = withGuard(
       if (!channel) {
         return NextResponse.json(
           { error: `Ugyldig kanal. Gyldige værdier: ${VALID_CHANNELS.join(', ')} (eller alias: OIOUBL, PEPPOL)` },
+          { status: 400 }
+        );
+      }
+
+      // R9: validate the optional endpoint scheme override.
+      const ALLOWED_ENDPOINT_SCHEMES = ['DK:CVR', 'DK:GLN', 'DK:SE', 'DK:P'];
+      if (endpointScheme && !ALLOWED_ENDPOINT_SCHEMES.includes(endpointScheme)) {
+        return NextResponse.json(
+          {
+            error: `Ugyldigt endpoint scheme. Skal være en af: ${ALLOWED_ENDPOINT_SCHEMES.join(', ')}`,
+          },
           { status: 400 }
         );
       }
@@ -135,6 +152,9 @@ export const POST = withGuard(
         companyId: ctx.activeCompanyId!,
         userId: ctx.id,
         channel,
+        // R9: forward the optional endpoint scheme override so the
+        // backend routes via the user's chosen endpoint type.
+        endpointScheme: endpointScheme || undefined,
       });
 
       logger.info(`[EINVOICE_SEND_API] Queued e-invoice send for invoice ${id}`, {

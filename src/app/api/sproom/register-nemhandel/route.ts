@@ -39,11 +39,16 @@ export const POST = withGuard(
   async (request, ctx) => {
     try {
       // ── 1. Fetch + validate company ──────────────────────────────
+      // R9: select all 4 e-invoicing endpoint identifiers so we can
+      // register each one the tenant has set (CVR + GLN + SE + P-nummer).
       const company = await db.company.findUnique({
         where: { id: ctx.activeCompanyId! },
         select: {
           id: true,
           cvrNumber: true,
+          einvoiceGLN: true,
+          einvoiceSE: true,
+          einvoicePNumber: true,
           sproomChildCompanyId: true,
           sproomNemHandelRegistered: true,
         },
@@ -92,18 +97,90 @@ export const POST = withGuard(
         return NextResponse.json({ success: true, registered: true, already: true });
       }
 
-      // ── 3. Register child company endpoint in NemHandel network ──
+      // ── 3. Register child company endpoint(s) in NemHandel network ──
+      // R9: Erhvervsstyrelsen requires AlphaFlow to support all 4
+      // endpoint types for receiving — CVR, GLN/EAN, SE, P-nummer.
+      // We register the CVR first (always required), then each of the
+      // others the tenant has set. Each registration is independent —
+      // a failure on one endpoint doesn't block the others.
       logger.info('[SPROOM_NEMHANDEL] Registering in NemHandel', {
         companyId: ctx.activeCompanyId,
         childCompanyId: company.sproomChildCompanyId,
         cvr: company.cvrNumber,
       });
 
+      // Normalize the optional endpoint identifiers. Skip malformed
+      // values so a single bad value doesn't fail the whole registration.
+      const rawGln = company.einvoiceGLN?.trim() || '';
+      const gln = /^\d{13}$/.test(rawGln) ? rawGln : undefined;
+      const rawSe = company.einvoiceSE?.trim() || '';
+      const seNumber = /^\d{8}$/.test(rawSe) ? rawSe : undefined;
+      const rawP = company.einvoicePNumber?.trim() || '';
+      const pNumber = /^\d{10}$/.test(rawP) ? rawP : undefined;
+
+      // 3a. Register CVR (always — primary identifier).
       const nemhandelResult = await sproomClient.registerNemHandel(
         { schemeId: 'DK:CVR', value: company.cvrNumber },
         ['Nes5Customer'], // Standard invoice + credit note profile
         { childCompanyId: company.sproomChildCompanyId } // impersonate the child company
       );
+
+      // 3b. Register GLN (optional).
+      let glnRegistered = false;
+      if (gln) {
+        try {
+          await sproomClient.registerNemHandel(
+            { schemeId: 'DK:GLN', value: gln },
+            ['Nes5Customer'],
+            { childCompanyId: company.sproomChildCompanyId },
+          );
+          glnRegistered = true;
+          logger.info('[SPROOM_NEMHANDEL] Registered GLN endpoint', { gln });
+        } catch (err) {
+          logger.warn('[SPROOM_NEMHANDEL] GLN registration failed (non-fatal)', {
+            gln,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // 3c. Register SE-number (optional).
+      let seRegistered = false;
+      if (seNumber) {
+        try {
+          await sproomClient.registerNemHandel(
+            { schemeId: 'DK:SE', value: seNumber },
+            ['Nes5Customer'],
+            { childCompanyId: company.sproomChildCompanyId },
+          );
+          seRegistered = true;
+          logger.info('[SPROOM_NEMHANDEL] Registered SE-number endpoint', { seNumber });
+        } catch (err) {
+          logger.warn('[SPROOM_NEMHANDEL] SE-number registration failed (non-fatal)', {
+            seNumber,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // 3d. Register P-nummer (optional).
+      let pRegistered = false;
+      if (pNumber) {
+        try {
+          await sproomClient.registerNemHandel(
+            { schemeId: 'DK:P', value: pNumber },
+            ['Nes5Customer'],
+            { childCompanyId: company.sproomChildCompanyId },
+          );
+          pRegistered = true;
+          logger.info('[SPROOM_NEMHANDEL] Registered P-nummer endpoint', { pNumber });
+        } catch (err) {
+          logger.warn('[SPROOM_NEMHANDEL] P-nummer registration failed (non-fatal)', {
+            pNumber,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
 
       // ── 4. Persist NHR flag in DB ────────────────────────────────
       await db.company.update({
@@ -118,6 +195,9 @@ export const POST = withGuard(
         companyId: ctx.activeCompanyId,
         childCompanyId: company.sproomChildCompanyId,
         networkId: nemhandelResult.networkId,
+        glnRegistered,
+        seRegistered,
+        pRegistered,
       });
 
       // ── 5. Audit trail ───────────────────────────────────────────
@@ -129,12 +209,24 @@ export const POST = withGuard(
           action: 'sproom_nemhandel_registered',
           childCompanyId: company.sproomChildCompanyId,
           cvr: company.cvrNumber,
+          gln: gln ?? null,
+          seNumber: seNumber ?? null,
+          pNumber: pNumber ?? null,
+          glnRegistered,
+          seRegistered,
+          pRegistered,
         },
         requestMetadata(request),
         ctx.activeCompanyId
       );
 
-      return NextResponse.json({ success: true, registered: true });
+      return NextResponse.json({
+        success: true,
+        registered: true,
+        glnRegistered,
+        seRegistered,
+        pRegistered,
+      });
     } catch (error) {
       logger.error('[SPROOM_NEMHANDEL] Registration failed:', error);
       const message = error instanceof Error ? error.message : 'Failed to register in NemHandel';

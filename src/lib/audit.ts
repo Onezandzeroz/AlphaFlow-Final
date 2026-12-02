@@ -119,6 +119,30 @@ interface AuditOptions {
  */
 export async function auditLog(opts: AuditOptions): Promise<void> {
   try {
+    // ── User identity snapshot (R5+R3 traceability fix) ──
+    // Snapshot the user's current initials + displayName AT THE TIME of the
+    // action. This ensures the audit log always shows who performed the
+    // action as they were known at that moment — even if they later change
+    // their name. The `userId` foreign key still provides a permanent link,
+    // but the snapshot fields preserve the historical identity for
+    // Bogføringsloven §10-12 compliance.
+    let userSnapshotInitials: string | null = null;
+    let userSnapshotDisplayName: string | null = null;
+    if (opts.userId) {
+      const snapshotUser = await db.user.findUnique({
+        where: { id: opts.userId },
+        select: { initials: true, displayName: true, email: true, businessName: true },
+      });
+      if (snapshotUser) {
+        userSnapshotInitials = snapshotUser.initials
+          ?? (snapshotUser.email ? snapshotUser.email.split('@')[0] : null);
+        userSnapshotDisplayName = snapshotUser.displayName
+          ?? snapshotUser.businessName
+          ?? snapshotUser.email
+          ?? null;
+      }
+    }
+
     await db.auditLog.create({
       data: {
         userId: opts.userId,
@@ -129,6 +153,8 @@ export async function auditLog(opts: AuditOptions): Promise<void> {
         entityId: opts.entityId,
         changes: (opts.changes ?? null) as Prisma.InputJsonValue,
         metadata: (opts.metadata ?? null) as Prisma.InputJsonValue,
+        userSnapshotInitials,
+        userSnapshotDisplayName,
       },
     });
 

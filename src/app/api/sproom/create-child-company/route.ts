@@ -68,6 +68,8 @@ export const POST = withGuard(
           email: true,
           phone: true,
           einvoiceGLN: true,
+          einvoiceSE: true,
+          einvoicePNumber: true,
           sproomChildCompanyId: true,
         },
       });
@@ -117,6 +119,36 @@ export const POST = withGuard(
         logger.warn('[SPROOM_CREATE_CHILD] Skipping malformed GLN (not 13 digits)', {
           companyId: ctx.activeCompanyId,
           rawGln,
+        });
+      }
+
+      // ── SE number (Danish SE number for sole proprietors) ─────────
+      // Optional. SE numbers are used by VAT-registered sole proprietors
+      // who don't have a CVR. Erhvervsstyrelsen requires AlphaFlow to
+      // support SE as a routing endpoint for both sending and receiving.
+      // Stored on Company.einvoiceSE. A SE number is 8 digits (same
+      // length as CVR but issued to a different population).
+      const rawSe = company.einvoiceSE?.trim() || '';
+      const seNumber = /^\d{8}$/.test(rawSe) ? rawSe : undefined;
+      if (rawSe && !seNumber) {
+        logger.warn('[SPROOM_CREATE_CHILD] Skipping malformed SE number (not 8 digits)', {
+          companyId: ctx.activeCompanyId,
+          rawSe,
+        });
+      }
+
+      // ── P-nummer (Danish production unit number) ──────────────────
+      // Optional. A P-nummer identifies a specific physical production
+      // unit (a branch / location) of a CVR-registered company. A
+      // company can have multiple P-numre. Erhvervsstyrelsen requires
+      // AlphaFlow to support P-nummer as a routing endpoint. Stored on
+      // Company.einvoicePNumber. A P-nummer is 10 digits.
+      const rawP = company.einvoicePNumber?.trim() || '';
+      const pNumber = /^\d{10}$/.test(rawP) ? rawP : undefined;
+      if (rawP && !pNumber) {
+        logger.warn('[SPROOM_CREATE_CHILD] Skipping malformed P-nummer (not 10 digits)', {
+          companyId: ctx.activeCompanyId,
+          rawP,
         });
       }
 
@@ -324,11 +356,14 @@ export const POST = withGuard(
       // for reception of documents in NemHandel"). Non-fatal — the CVR
       // registration above is the primary; a GLN failure just means
       // GLN-addressed reception isn't enabled (retry via the dashboard).
+      //
+      // R9: schemeId corrected to 'DK:GLN' (NemHandel-native scheme). The
+      // previous 'GLN' was not a valid Sproom schemeId and silently failed.
       let nemhandelGlnRegistered = false;
       if (gln) {
         try {
           await sproomClient.registerNemHandel(
-            { schemeId: 'GLN', value: gln },
+            { schemeId: 'DK:GLN', value: gln },
             ['Nes5Customer'],
             { childCompanyId: childCompany.id },
           );
@@ -341,6 +376,58 @@ export const POST = withGuard(
           logger.warn('[SPROOM_CREATE_CHILD] GLN NemHandel registration failed (non-fatal)', {
             childCompanyId: childCompany.id,
             gln,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // ── 3c. Register the SE-number endpoint in NemHandel (optional) ─
+      // R9: Erhvervsstyrelsen requires AlphaFlow to support all 4 endpoint
+      // types for receiving — CVR, GLN, SE, P-nummer. A SE-number is used
+      // by VAT-registered sole proprietors. Non-fatal.
+      let nemhandelSeRegistered = false;
+      if (seNumber) {
+        try {
+          await sproomClient.registerNemHandel(
+            { schemeId: 'DK:SE', value: seNumber },
+            ['Nes5Customer'],
+            { childCompanyId: childCompany.id },
+          );
+          nemhandelSeRegistered = true;
+          logger.info('[SPROOM_CREATE_CHILD] Registered SE-number endpoint in NemHandel', {
+            childCompanyId: childCompany.id,
+            seNumber,
+          });
+        } catch (err) {
+          logger.warn('[SPROOM_CREATE_CHILD] SE-number NemHandel registration failed (non-fatal)', {
+            childCompanyId: childCompany.id,
+            seNumber,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // ── 3d. Register the P-nummer endpoint in NemHandel (optional) ──
+      // R9: A P-nummer identifies a specific production unit / branch.
+      // Register it so the tenant can RECEIVE e-invoices addressed to a
+      // specific production unit. Non-fatal.
+      let nemhandelPRegistered = false;
+      if (pNumber) {
+        try {
+          await sproomClient.registerNemHandel(
+            { schemeId: 'DK:P', value: pNumber },
+            ['Nes5Customer'],
+            { childCompanyId: childCompany.id },
+          );
+          nemhandelPRegistered = true;
+          logger.info('[SPROOM_CREATE_CHILD] Registered P-nummer endpoint in NemHandel', {
+            childCompanyId: childCompany.id,
+            pNumber,
+          });
+        } catch (err) {
+          logger.warn('[SPROOM_CREATE_CHILD] P-nummer NemHandel registration failed (non-fatal)', {
+            childCompanyId: childCompany.id,
+            pNumber,
             error: err instanceof Error ? err.message : String(err),
           });
         }
@@ -419,9 +506,13 @@ export const POST = withGuard(
           childCompanyId: childCompany.id,
           nemhandelRegistered,
           nemhandelGlnRegistered,
+          nemhandelSeRegistered,
+          nemhandelPRegistered,
           peppolRegistered,
           cvr,
           gln: childCompany.glnNumber ?? null,
+          seNumber: seNumber ?? null,
+          pNumber: pNumber ?? null,
         },
         requestMetadata(request),
         ctx.activeCompanyId
@@ -432,6 +523,9 @@ export const POST = withGuard(
         childCompanyId: childCompany.id,
         resolveSource,
         nemhandelRegistered,
+        nemhandelGlnRegistered,
+        nemhandelSeRegistered,
+        nemhandelPRegistered,
         peppolRegistered,
       });
 
@@ -440,11 +534,17 @@ export const POST = withGuard(
         childCompanyId: childCompany.id,
         nemhandelRegistered,
         nemhandelGlnRegistered,
+        nemhandelSeRegistered,
+        nemhandelPRegistered,
         peppolRegistered,
         endpointId: `0184:${cvr}`,
         // The GLN Sproom has stored for this child company (null if the
         // tenant has no GLN, or Sproom didn't return one).
         gln: childCompany.glnNumber ?? null,
+        // Echo back the SE/P-nummer that were registered (null if not set
+        // or invalid).
+        seNumber: seNumber ?? null,
+        pNumber: pNumber ?? null,
       });
     } catch (error) {
       // Surface Sproom validation details to the user.
