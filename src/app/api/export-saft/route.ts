@@ -463,9 +463,21 @@ export const GET = withGuard(
         // Must be unique across the entire file (xs:key KeyTransactionReference).
         // AlphaFlow's voucherNumber is a sequential integer assigned at POSTED —
         // it IS the bilagsnummer AND the transaktionsnummer (same value, see
-        // Bilag-04 §2.5(c.1)). Fallback to entry.id only for safety (DRAFT entries
-        // should not appear in SAF-T exports, but if they do, the cuid is still unique).
-        const voucherNo = entry.voucherNumber || entry.id;
+        // Bilag-04 §2.5(c.1)).
+        //
+        // CRITICAL: voucherNumber must be present for all POSTED entries (assigned
+        // atomically at the DRAFT→POSTED transition). If it's NULL, the entry is
+        // in an inconsistent state — skip it rather than emit a 25-char cuid that
+        // would exceed SystemID's 18-char limit (SAFshorttextType) and break XSD
+        // validation.
+        if (!entry.voucherNumber) {
+          logger.warn('[SAF-T] Skipping POSTED entry without voucherNumber', {
+            entryId: entry.id,
+            companyId: ctx.activeCompanyId,
+          });
+          return; // skip this entry in the forEach
+        }
+        const voucherNo = entry.voucherNumber;
         transaction.ele('TransactionID').txt(voucherNo);
         // XSD Transaction order: TransactionID, Period, PeriodYear, TransactionDate,
         // SourceID, TransactionType, Description, BatchID, SystemEntryDate,
@@ -644,8 +656,10 @@ export const GET = withGuard(
           // TransactionID (xs:keyref RefSalesInvoiceTransactionReference → KeyTransactionReference).
           // It must match the voucher number used in the GL <Transaction> above — NOT the
           // invoice number (which goes in <InvoiceNo>). See XSD lines 2151-2155.
+          // Entries without voucherNumber are already skipped in the GL loop above,
+          // so entry.voucherNumber is guaranteed non-null here.
           invoice.ele('GLPostingDate').txt(formatDate(new Date(entry.date)));
-          invoice.ele('TransactionID').txt(entry.voucherNumber || entry.id);
+          invoice.ele('TransactionID').txt(entry.voucherNumber!);
 
           // XSD: <Line> elements are DIRECT children of <Invoice> — no <Lines> wrapper.
           // XSD Invoice Line order: LineNumber, AccountID, [Analysis, OrderReferences,

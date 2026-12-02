@@ -71,6 +71,7 @@ import {
   Info,
   RotateCcw,
   Lightbulb,
+  UserCircle,
 } from 'lucide-react';
 import { useDataVersion } from '@/hooks/use-data-version';
 import { useDraftSync } from '@/hooks/use-draft-sync';
@@ -118,6 +119,15 @@ interface JournalEntry {
   // via checkCreditNoteSettlement() — når true vises "Udlignet" badge.
   isSettledByCreditNote?: boolean;
   lines: JournalLine[];
+  // Brugeren der bogførte posteringen — returneres af backenden via `user`
+  // relation (R5 fix). Bruges til at vise "Bogført af" i entry-row + detaljeview.
+  user?: {
+    id: string;
+    email: string;
+    initials: string | null;
+    displayName: string | null;
+    businessName: string | null;
+  } | null;
 }
 
 interface JournalLineInput {
@@ -370,18 +380,43 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
   }, [fetchAccounts]);
 
   // Client-side search filter
-  // ── Set of original references that have been reversed (for visual dimming) ──
-  const reversedOriginalRefs = useMemo(() => {
+  // ── Sets of references/voucher numbers that have been reversed (for visual dimming + pairing) ──
+  //
+  // Two complementary mechanisms, both required because the reversal reference
+  // format changed in R4-fix:
+  //
+  //   1. `reversedOriginalRefs` — handles LEGACY reversals (pre-R4-fix) where the
+  //      reversal reference was `REVERSAL-<id8>` and the original entry's
+  //      `reference` field matched that 8-char id fragment. Used for entries
+  //      created via the transactions flow (reference = `TX-<id8>`) and for
+  //      invoices (reference = invoice number). Matches on `entry.reference`.
+  //
+  //   2. `reversedVoucherNumbers` — handles NEW reversals (R4-fix and later)
+  //      where the reversal reference is `REVERSAL-<voucherNumber>`. Since
+  //      manual JEs usually have `reference=null`, the only stable forward-link
+  //      is the voucherNumber. Matches on `entry.voucherNumber`.
+  //
+  // The `isOriginalReversed` check below ORs both, so old + new reversals are
+  // both correctly detected.
+  const { reversedOriginalRefs, reversedVoucherNumbers } = useMemo(() => {
     const refs = new Set<string>();
+    const vouchers = new Set<string>();
     for (const e of entries) {
-      // A reversal entry has reference like "REVERSAL-TX-abc12345"
       if (e.reference?.startsWith('REVERSAL-')) {
-        // The original entry's reference is everything after "REVERSAL-"
+        // Extract the original identifier from the reference (everything
+        // after "REVERSAL-").
         const originalRef = e.reference.slice('REVERSAL-'.length);
+        // If it's a plain numeric string, it's a voucher number (R4-fix format).
+        // Voucher numbers in AlphaFlow are bare integers ("1", "42", "100" ...).
+        if (/^\d+$/.test(originalRef)) {
+          vouchers.add(originalRef);
+        }
+        // Always also add to refs — covers the legacy `REVERSAL-<id8>` format
+        // and the `REVERSAL-TX-<id8>` format used by transaction reversals.
         refs.add(originalRef);
       }
     }
-    return refs;
+    return { reversedOriginalRefs: refs, reversedVoucherNumbers: vouchers };
   }, [entries]);
 
   const filteredEntries = useMemo(() => {
@@ -920,6 +955,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
         }
       />
 
+      {/* R3 fix — lille info-tekst under headeren der forklarer at bilagsnummer
+          og transaktionsnummer er det samme i AlphaFlow. Erhvervsstyrelsen
+          spørger "Hvor finder jeg Transaktionsnummer?" — svaret er: det er
+          bilagsnummeret, som tildeles automatisk ved bogføring og løber uendeligt. */}
+      <div className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/5 rounded-lg px-3 py-2">
+        <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#0d9488] dark:text-[#2dd4bf]" />
+        <span>
+          {isDanish
+            ? <>I AlphaFlow er <strong>bilagsnummer</strong> og <strong>transaktionsnummer</strong> det samme — én fortløbende nummerserie der løber uendeligt og tildeles automatisk ved bogføring (Bogføringsloven §14). Brug søgefeltet til at finde en bestemt postering via dens bilagsnummer.</>
+            : <>In AlphaFlow, the <strong>voucher number</strong> and <strong>transaction number</strong> are the same — one continuous, never-resetting sequence auto-assigned on posting (Bookkeeping Act §14). Use the search field to find a specific entry by its voucher number.</>}
+        </span>
+      </div>
+
       {/* Summary Stats */}
       {entries.length > 0 && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -1120,7 +1168,15 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   const isEntryBalanced = Math.abs(entryTotalDebit - entryTotalCredit) < 0.005;
                   const isEntryCancelled = !!entry.cancelled || entry.status === 'CANCELLED';
                   const isReversal = !!entry.reference?.startsWith('REVERSAL-');
-                  const isOriginalReversed = !isReversal && !!entry.reference && reversedOriginalRefs.has(entry.reference);
+                  // R4 fix: detect reversed originals via EITHER the legacy reference-match
+                  // (reversedOriginalRefs) OR the new voucherNumber-match
+                  // (reversedVoucherNumbers). The voucherNumber path is the one that
+                  // actually fires for manual JEs, since their `reference` is null and
+                  // the new reversal reference is `REVERSAL-<voucherNumber>`.
+                  const isOriginalReversed = !isReversal && (
+                    (!!entry.reference && reversedOriginalRefs.has(entry.reference)) ||
+                    (!!entry.voucherNumber && reversedVoucherNumbers.has(entry.voucherNumber))
+                  );
                   const isDimmed = isEntryCancelled || isReversal || isOriginalReversed;
 
                   return (
@@ -1155,6 +1211,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         <span className={`text-sm flex-1 truncate min-w-0 ${isDimmed ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>
                           {entry.description}
                         </span>
+
+                        {/* Bogført af (booked by) — R5 fix. Viser initialer/navn for
+                            den bruger der oprettede/bogførte posteringen. Returneres
+                            fra backenden via `user`-relationen (se /api/journal-entries). */}
+                        {entry.user && (
+                          <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 shrink-0">
+                            <UserCircle className="h-3 w-3" />
+                            <span className="hidden sm:inline">{isDanish ? 'Bogført af' : 'Booked by'}:</span>
+                            <span className="font-medium">
+                              {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || entry.user.businessName || (isDanish ? 'Ukendt' : 'Unknown')}
+                            </span>
+                          </span>
+                        )}
 
                         {/* Reversal Badge */}
                         {isReversal && (
@@ -1301,7 +1370,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           {/* Modpostering (reversal) — only for POSTED entries that
                               are not already cancelled/reversed. Per bogføringsloven
                               §10-12 a POSTED entry cannot be deleted; it must be
-                              neutralised by a counter-entry that swaps debit/credit. */}
+                              neutralised by a counter-entry that swaps debit/credit.
+                              R4 fix: knappen har nu en synlig tekstlabel ("Modpostering"
+                              / "Reverse") ved siden af ikonet, så den er nemmere at
+                              opdage — før var den kun et ikon (RotateCcw). */}
                           {entry.status === 'POSTED' && !isEntryCancelled && !isReversal && !isOriginalReversed && (
                             <TooltipProvider>
                               <Tooltip>
@@ -1310,9 +1382,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                                     variant="ghost"
                                     size="sm"
                                     onClick={() => setReverseTarget(entry)}
-                                    className="text-gray-400 hover:text-orange-500 dark:hover:text-orange-400 h-8 w-8 p-0"
+                                    className="text-orange-600 hover:text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:hover:text-orange-300 dark:hover:bg-orange-950/20 gap-1.5 h-8 px-2"
                                   >
-                                    <RotateCcw className="h-4 w-4" />
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    <span className="hidden sm:inline">{isDanish ? 'Modpostering' : 'Reverse'}</span>
                                   </Button>
                                 </TooltipTrigger>
                                 <TooltipContent>
@@ -1327,6 +1400,30 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       {/* Expanded Lines */}
                       {isExpanded && (
                         <div className="px-4 pb-4 sm:px-14 journal-entry-expand">
+                          {/* Metadata strip — "Bogført af" + bilagsnummer, shown above the
+                              lines table when expanded. R5 fix: viser hvem der bogførte
+                              posteringen, samt det fortløbende bilagsnummer (= transaktionsnummer). */}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-2 text-xs text-gray-500 dark:text-gray-400">
+                            {entry.user && (
+                              <span className="flex items-center gap-1">
+                                <UserCircle className="h-3.5 w-3.5" />
+                                {isDanish ? 'Bogført af' : 'Booked by'}:{' '}
+                                <span className="font-medium text-gray-700 dark:text-gray-300">
+                                  {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || entry.user.businessName || (isDanish ? 'Ukendt' : 'Unknown')}
+                                </span>
+                              </span>
+                            )}
+                            {entry.voucherNumber && entry.status === 'POSTED' && (
+                              <span className="flex items-center gap-1" title={isDanish ? 'Fortløbende bilagsnummer (= transaktionsnummer)' : 'Sequential voucher number (= transaction number)'}>
+                                <FileText className="h-3.5 w-3.5" />
+                                {isDanish ? 'Bilagsnr.' : 'Voucher no.'}:{' '}
+                                <span className="font-mono font-medium text-gray-700 dark:text-gray-300">
+                                  {entry.voucherNumber}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
                           <div className="rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
                             {/* Table Header — inkluderer subtilt bilagsnummer i højre hjørne (hvor pilen peger på screenshot) */}
                             <div className="relative grid grid-cols-12 gap-2 px-3 py-2 bg-gray-50/50 dark:bg-white/5 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">

@@ -683,6 +683,7 @@ export const OFFICIAL_STANDARD_CHART: StandardAccount[] = ALL_ACCOUNTS.map((a) =
   type: a.type,
   description: a.isHeader ? `Hovedkonto: ${a.name}` : (a.parentGroup ? `Underkonto til ${a.parentGroup}: ${a.name}` : a.name),
   suggestedFSR: FSR_SUGGESTIONS[a.number],
+  isHeader: a.isHeader,
 }));
 
 /** Summeret antal konti i den officielle standardkontoplan. */

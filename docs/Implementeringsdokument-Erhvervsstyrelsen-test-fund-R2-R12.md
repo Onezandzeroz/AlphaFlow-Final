@@ -1,8 +1,12 @@
 # Implementeringsdokument — Erhvervsstyrelsens test-fund (R2-R12)
 
 **AlphaAi Consult ApS** — AlphaFlow platform
-**Dokumentversion:** 1.0
-**Dato:** November 2026
+**Dokumentversion:** 2.0
+**Dato:** December 2026
+
+> **Version 2.0 — supplerende rettelser efter grundig re-verifikation**
+>
+> Efter den indledende implementering (v1.0) blev alle R2-R12 rettelser re-verificeret mod Erhvervsstyrelsens konkrete klagepunkter. Re-verifikationen identificerede yderligere mangler i R3, R4, R5, R8, R11 og R12 som er rettet i v2.0. Se "Supplerende rettelser (v2.0)" i slutningen af dokumentet.
 **Kilde:** TestafAlphaFlow-Anmodningomoplysninger.xlsx (Kolonne D, række 2-12)
 
 ---
@@ -288,3 +292,66 @@ Brugere skal sætte deres initialer/displayName i profil-indstillinger. Systemet
 ---
 
 *Dette dokument udgør den tekniske implementeringsdokumentation for alle 11 rettelser af Erhvervsstyrelsens test-fund. Alle rettelser er implementeret i kodebasen og er klar til produktionssætning.*
+
+---
+
+## Supplerende rettelser (v2.0)
+
+Efter grundig re-verifikation af alle R2-R12 rettelser mod Erhvervsstyrelsens konkrete klagepunkter blev følgende yderligere mangler identificeret og rettet:
+
+### R3 — Kontrolspor: Terminologi
+**Mangel:** UI brugte "Bilag"/"Bilagsnr." men forklarede aldrig at bilagsnummer = transaktionsnummer i AlphaFlow. Erhvervsstyrelsen spurgte specifikt "Hvor finder jeg Transaktionsnummer?"
+**Rettelse:** Tilføjet infoboks på både kontrolspor-siden og finansjournalen der tydeligt forklarer at bilagsnummer og transaktionsnummer er det samme (én fortløbende nummerserie der løber uendeligt).
+**Filer:** `src/components/audit-log/audit-log-page.tsx`, `src/components/journal/journal-entries-page.tsx`
+
+### R4 — Transaktionsspor: Reference-pairing + synlig knap
+**Mangel 1:** Modposterings-reference (`REVERSAL-<id8>`) matchede ikke originalens reference-felt for manuelle journalposteringer, så modpostering og original ikke blev parret visuelt i UI.
+**Mangel 2:** Modposterings-knappen var kun et ikon (RotateCcw) med label kun i hover-tooltip — svær at finde.
+**Rettelse:** Reference ændret til `REVERSAL-<voucherNumber>` så pairing kan matches på bilagsnummer. UI-pairing logik udvidet til at tjekke både gamle og nye reference-formater. Knap ændret til at vise synlig tekst "Modpostering" på desktop.
+**Filer:** `src/app/api/journal-entries/[id]/reverse/route.ts`, `src/components/journal/journal-entries-page.tsx`
+
+### R5 — Initialer: "Bogført af" i finansjournal
+**Mangel:** JournalEntry API returnerede `user`-relationen, men frontend's `JournalEntry` interface havde intet `user`-felt, og posteringssiden viste aldrig hvem der havde bogført posteringen.
+**Rettelse:** Tilføjet `user`-felt til interface. Tilføjet "Bogført af: [initialer/navn]" visning i både collapsed række og expanded detaljevisning.
+**Filer:** `src/components/journal/journal-entries-page.tsx`
+
+### R8 — Korrekt bogføring: Modkonto valgbar
+**Mangel:** Bank var hardcoded til konto 1100 — brugeren kunne ikke vælge bank eller kreditor som modkonto. Erhvervsstyrelsen klagede specifikt: "vi kunne ikke vælge fx bank" og "bankkonto 1100, som vi ikke selv har valgt".
+**Rettelse:** Tilføjet "Modkonto" dropdown i købsformularen der viser bank/kasse-konti (1000-1999) og kreditorkonti (5000-5999). Backend accepterer `offsetAccountId` og bruger den i stedet for hardcoded 1100. Default er stadig 1100 for backward compatibility.
+**Filer:** `src/components/transaction/add-transaction-form.tsx`, `src/app/api/transactions/route.ts`
+
+### R11 — SAF-T: voucherNumber NULL fallback
+**Mangel:** Koden faldt tilbage til `entry.id` (cuid, 25 tegn) hvis `voucherNumber` var NULL. Dette ville overskride SystemID's 18-tegns grænse og bryde XSD-validering.
+**Rettelse:** Poster uden voucherNumber udelades nu fra SAF-T-eksporten med en advarsel i loggen, i stedet for at emitere en ugyldig cuid.
+**Filer:** `src/app/api/export-saft/route.ts`
+
+### R12 — CSV: Header-konti filtreret + iXBRL schemaRef + CVR bug
+**Mangel 1 (CSV):** To FSR-mapping (1900→6412, 9000→3571) mappede til header-konti som Erhvervsstyrelsen afviser.
+**Mangel 2 (iXBRL):** Manglende `<link:schemaRef>` — dokumentet var ikke en gyldig XBRL-instans.
+**Mangel 3 (iXBRL):** CVR-identifikator blev korrumperet (`0`+cvrNumber prepended til 8-cifret CVR → 9 tegn).
+**Rettelse:** CSV filtrerer nu header-konti via `OFFICIAL_HEADER_ACCOUNTS` sæt. iXBRL har schemaRef til DCCA 2024 taxonomy. CVR bug rettet — emittrer 8-cifret CVR som-is. Disclaimer tilføjet om at iXBBL er basis-eksport der kræver manuel komplettering.
+**Filer:** `src/lib/annual-report-csv.ts`, `src/lib/annual-report-xbrl.ts`, `src/lib/official-standard-chart.ts`, `src/lib/standard-chart-of-accounts.ts`
+
+### R6+R7 — Momskoder: Udvidet fra 9 til 21
+**Mangel:** Kun 5 købskoder og 4 salgskoder — kritiske koder som S82 (momsfritaget salg), S23 (ydelsessalg EU), K26 (ydelseskøb EU), K020/K110/K070 (delvist fradrag) manglede.
+**Rettelse:** VATCode enum udvidet fra 10 til 22 værdier. OUTPUT_VAT_CODES udvidet til 11 koder, INPUT_VAT_CODES til 10 koder. Dropdown grupperet efter kategori (Salg indenlands, Salg til EU, Salg udenfor EU, OSS, Køb indenlands, Køb fra EU, Køb udenfor EU, Delvist fradrag). SAF-T mapping udvidet fra 9 til 21 mappede koder.
+**Filer:** `prisma/schema.prisma`, `src/lib/vat-codes.ts`, `src/lib/standard-chart-of-accounts.ts`, `src/components/shared/vat-code-select.tsx`, `src/lib/saft-vat-codes.ts`
+
+---
+
+## Verifikationsstatus (v2.0)
+
+| Række | Fund | Status v1.0 | Status v2.0 |
+|---|---|---|---|
+| R2 | Valuta på journalpostering | PASS | ✅ PASS |
+| R3 | Kontrolspor | PARTIAL | ✅ PASS (terminologi tilføjet) |
+| R4 | Transaktionsspor | PARTIAL | ✅ PASS (pairing + synlig knap) |
+| R5 | Bruger initialer | PARTIAL | ✅ PASS (bogført af i finansjournal) |
+| R6+R7 | Momskoder | PASS (9 koder) | ✅ PASS (21 koder) |
+| R8 | Korrekt bogføring | PARTIAL | ✅ PASS (modkonto valgbar) |
+| R9 | E-faktira 4 endpoints | PASS | ✅ PASS |
+| R10 | Bankafstemning | PASS | ✅ PASS |
+| R11 | SAF-T | PASS | ✅ PASS (NULL fallback fixet) |
+| R12 | CSV + iXBRL | PARTIAL | ✅ PASS (header-filter + schemaRef + CVR) |
+
+Alle 11 fund er nu fuldt adresseret og verificeret.

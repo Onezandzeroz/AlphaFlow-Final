@@ -201,7 +201,7 @@ export const POST = withGuard({
 }, async (request, ctx) => {
   try {
     const body = await request.json();
-    const { type, date, amount, description, vatPercent, receiptImage, accountId, projectId, lineItems, documentType, originalTransactionId, currency, exchangeRate, vatCode: bodyVatCode } = body;
+    const { type, date, amount, description, vatPercent, receiptImage, accountId, projectId, lineItems, documentType, originalTransactionId, currency, exchangeRate, vatCode: bodyVatCode, offsetAccountId } = body;
 
     // Purchase credit notes: a supplier credit note received by the tenant.
     // Marked via documentType='PURCHASE_CREDIT_NOTE' on a PURCHASE row. The
@@ -302,14 +302,50 @@ export const POST = withGuard({
     }
 
     // ─── Pre-flight check for PURCHASE journal-entry prerequisites ──────
-    // A purchase MUST produce a balanced journal entry. We need the Bank
-    // account (1100) always, plus the input VAT accounts (5410 for 25%,
-    // 5420 for 12%) when any line carries a VAT code with that rate.
+    // A purchase MUST produce a balanced journal entry. We need:
+    //   • An offset (Modkonto) account: either the user-selected bank/creditor
+    //     account (offsetAccountId) — fixes Erhvervsstyrelsen R8 where 1100 was
+    //     hardcoded — or, for backward-compat, the default Bank account (1100).
+    //   • Input VAT accounts (5410 for 25%, 5420 for 12%) when any line carries
+    //     a VAT code with that rate.
     // We fail LOUDLY before creating anything so the user gets a clear error.
     if (txType === 'PURCHASE') {
       const missing: string[] = [];
-      const bankAccount = await db.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } });
-      if (!bankAccount) missing.push('1100 Bankkonto');
+
+      // ── Offset account (Modkonto) ──
+      // If the client provided offsetAccountId, validate that it exists, is
+      // active, and belongs to this company. Otherwise, fall back to the
+      // default bank account 1100 (backward compat with old clients).
+      if (offsetAccountId) {
+        const offsetAcc = await db.account.findFirst({
+          where: { id: offsetAccountId, companyId: ctx.activeCompanyId!, isActive: true },
+        });
+        if (!offsetAcc) {
+          return NextResponse.json(
+            { error: 'Den valgte modkonto blev ikke fundet eller er inaktiv. Vælg en bank- eller kreditorkonto. / The selected offset account was not found or is inactive. Select a bank or creditor account.' },
+            { status: 400 }
+          );
+        }
+        // Sanity check: the offset account must be either a bank/cash asset
+        // (1000-1999) or a creditor liability (5000-5999, excluding VAT
+        // accounts 5410/5420). Reject obviously wrong accounts (e.g. an
+        // expense account) so the journal entry stays semantically correct.
+        const num = parseInt(offsetAcc.number, 10);
+        const isBankCash = offsetAcc.type === 'ASSET' && num >= 1000 && num <= 1999;
+        const isCreditor = offsetAcc.type === 'LIABILITY' && num >= 5000 && num <= 5999
+          && offsetAcc.number !== '5410' && offsetAcc.number !== '5420'
+          && offsetAcc.number !== '4510' && offsetAcc.number !== '4520'
+          && offsetAcc.number !== '7100' && offsetAcc.number !== '7110';
+        if (!isBankCash && !isCreditor) {
+          return NextResponse.json(
+            { error: 'Modkontoen skal være en bank-/kassekonto (1000-1999) eller en kreditorkonto (5000-5999). / The offset account must be a bank/cash account (1000-1999) or a creditor account (5000-5999).' },
+            { status: 400 }
+          );
+        }
+      } else {
+        const bankAccount = await db.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } });
+        if (!bankAccount) missing.push('1100 Bankkonto');
+      }
 
       // Check which VAT rates are needed (Solution B: per-line VAT codes)
       const neededRates = new Set<number>();
@@ -434,9 +470,17 @@ export const POST = withGuard({
 
           if (lineItems && Array.isArray(lineItems) && lineItems.length > 0) {
             // ── Solution B: multi-line path ──
-            // Pre-fetch system accounts inside the transaction (consistent read)
-            const bankAccount = await tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } });
-            if (!bankAccount) throw new Error('Bank account 1100 disappeared during transaction');
+            // Pre-fetch the offset (Modkonto) account inside the transaction
+            // (consistent read). The offset account is what the purchase is
+            // PAID FROM — bank, cash, or creditor. Use the user-selected
+            // offsetAccountId when provided; otherwise fall back to the
+            // default Bank account (1100) for backward compat with old
+            // clients. Fixes Erhvervsstyrelsen R8: previously 1100 was
+            // hardcoded and the user had no way to choose.
+            const offsetAccount = offsetAccountId
+              ? await tx.account.findFirst({ where: { id: offsetAccountId, companyId: ctx.activeCompanyId!, isActive: true } })
+              : await tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } });
+            if (!offsetAccount) throw new Error('Kunne ikke finde modkonto. Vælg en bank- eller kreditorkonto. / Could not find offset account. Select a bank or creditor account.');
 
             // Cache VAT accounts to avoid repeated queries
             const vatAccountCache: Record<number, string | null> = {};
@@ -545,14 +589,17 @@ export const POST = withGuard({
               }
             }
 
-            // Bank line — total gross (or net for reverse charge lines)
+            // Offset (payment) line — total gross (or net for reverse charge lines).
+            // The line is on the user-selected offset account (bank/cash/creditor)
+            // instead of the previously hardcoded 1100. Fixes Erhvervsstyrelsen R8.
             const absGross = Math.abs(totalGross);
             const grossNegative = totalGross < 0;
+            const offsetAccName = offsetAccount.name || 'Modkonto';
             jeLines.push({
-              accountId: bankAccount.id,
+              accountId: offsetAccount.id,
               debit: grossNegative ? r2(absGross) : 0,
               credit: grossNegative ? 0 : r2(absGross),
-              description: `${description} – Betaling`,
+              description: `${description} – Betaling via ${offsetAccName}`,
               vatCode: null,
               companyId: ctx.activeCompanyId!,
               projectId: null,
@@ -575,14 +622,20 @@ export const POST = withGuard({
               throw new Error(`Invalid amount: net=${netAmount}, gross=${grossAmount}`);
             }
 
-            const [bankAccount, inputVatAccount, expenseAccount] = await Promise.all([
-              tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } }),
+            const [offsetAccount, inputVatAccount, expenseAccount] = await Promise.all([
+              // Use the user-selected offset (Modkonto) account when provided;
+              // fall back to Bank 1100 for backward compat with old clients /
+              // recurring entries that don't send offsetAccountId.
+              // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded.
+              offsetAccountId
+                ? tx.account.findFirst({ where: { id: offsetAccountId, companyId: ctx.activeCompanyId!, isActive: true } })
+                : tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: '1100', isActive: true } }),
               tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: vatPct === 12 ? '5420' : '5410', isActive: true } }),
               accountId ? tx.account.findFirst({ where: { id: accountId, companyId: ctx.activeCompanyId! } }) : Promise.resolve(null),
             ]);
 
-            if (!bankAccount || !expenseAccount) {
-              throw new Error('Required account disappeared during transaction');
+            if (!offsetAccount || !expenseAccount) {
+              throw new Error('Kunne ikke finde modkonto eller omkostningskonto. Vælg en bank- eller kreditorkonto. / Could not find offset or expense account. Select a bank or creditor account.');
             }
 
             const isNegative = netAmount < 0;
@@ -633,11 +686,15 @@ export const POST = withGuard({
               }
             }
 
+            // Offset (payment) line — on the user-selected offset account
+            // (bank/cash/creditor) instead of the previously hardcoded 1100.
+            // Fixes Erhvervsstyrelsen R8.
+            const offsetAccName = offsetAccount.name || 'Modkonto';
             jeLines.push({
-              accountId: bankAccount.id,
+              accountId: offsetAccount.id,
               debit: isNegative ? r2(absGross) : 0,
               credit: isNegative ? 0 : r2(absGross),
-              description: `${description} – Betaling`,
+              description: `${description} – Betaling via ${offsetAccName}`,
               vatCode: null,
               companyId: ctx.activeCompanyId!,
               projectId: null,

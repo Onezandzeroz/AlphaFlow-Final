@@ -93,9 +93,20 @@ export const POST = withGuard(
             // the same fiscal period (see header comment for rationale).
             date: original.date,
             description: `Modpostering – ${original.description}`,
-            // `REVERSAL-<id8>` links original + reversal so the UI can group
-            // them and groupByCancellation can collapse them together.
-            reference: `REVERSAL-${original.id.slice(-8)}`,
+            // `REVERSAL-<voucherNumber>` (eller `REVERSAL-<id8>` som fallback)
+            // kobler original + modpostering så UI'et kan parre dem og
+            // groupByCancellation kan kollapse dem sammen.
+            //
+            // R4 fix: vi bruger voucherNumber (fortløbende bilagsnummer) når
+            // det findes, fordi manuelle journalposter som regel har `reference=null`
+            // — den gamle `REVERSAL-<id8>`-regel var umulig for UI'et at matche
+            // tilbage til originalen (originalens `reference` er jo null). Med
+            // voucherNumber kan UI'et slå originalen op via dens voucherNumber
+            // og dermed markere den som "Annulleret" + parre den sammen med
+            // modposteringen. Faldt tilbage på id8 for ældre entries uden
+            // voucherNumber (f.eks. hvis originalen er en DRAFT der blev
+            // reverseret — bør ikke ske i praksis, men er en sikkerhed).
+            reference: `REVERSAL-${original.voucherNumber || original.id.slice(-8)}`,
             status: 'POSTED',
             currency: original.currency || 'DKK',
             exchangeRate: original.exchangeRate ? Number(original.exchangeRate) : null,
