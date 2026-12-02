@@ -1022,11 +1022,14 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
       // Determine amount, description, date, and accountId for the API
       // Priority: receipt card data → derived from purchase lines
-      let txAmount: number;
-      let txDescription: string;
-      let txDate: string;
-      let txAccountId: string | undefined;
-      let txVatPercent: number;
+      // Default values ensure TypeScript knows these are always assigned
+      // (validation above guarantees at least one path runs, but TS can't
+      // see through the early-return).
+      let txAmount: number = 0;
+      let txDescription: string = isDa ? 'Køb' : 'Purchase';
+      let txDate: string = date;
+      let txAccountId: string | undefined = undefined;
+      let txVatPercent: number = 25;
       // Solution B: per-line items sent to the backend so it can create a
       // multi-line journal entry (one expense + one VAT line per purchase
       // line, plus one bank line). Empty for recurring entries.
