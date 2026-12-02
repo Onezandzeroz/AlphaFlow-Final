@@ -26,6 +26,11 @@ export interface StandardAccount {
   description: string
   /** Suggested FSR account numbers for auto-mapping */
   suggestedFSR?: string[]
+  /**
+   * True hvis kontoen er en hovedkonto / sum-konto (ikke postér-bar).
+   * Regnskab Basis og visse andre eksportformater afviser header-konti.
+   */
+  isHeader?: boolean
 }
 
 export type StandardAccountType =
@@ -181,6 +186,7 @@ export const VAT_CODE_TO_PUBLIC_MAPPING: Record<string, {
   rate: number
   description: string
 }> = {
+  // ─── Salg (udgående moms) ───
   S25: {
     publicCode: 'U25',
     publicName: 'Udgående moms 25%',
@@ -191,49 +197,122 @@ export const VAT_CODE_TO_PUBLIC_MAPPING: Record<string, {
     publicCode: 'U12',
     publicName: 'Udgående moms 12%',
     rate: 12,
-    description: 'Salgsmoms indenlands — nedsat sats 12%',
+    description: 'Salgsmoms indenlands — nedsat sats 12% (levnedsmidler)',
   },
   S0: {
     publicCode: 'U0',
     publicName: 'Udgående moms 0%',
     rate: 0,
-    description: 'Salgsmoms 0% (fritaget) ikke EU',
+    description: 'Salgsmoms 0% (momspligtig med 0-sats) ikke EU',
   },
   SEU: {
     publicCode: 'UE',
     publicName: 'EU-omsætning (IGS)',
     rate: 0,
-    description: 'Salg til EU-land med CVR (Udgående EU, IGS)',
+    description: 'Varesalg B2B til EU-land (intra-community supply, IGS)',
   },
+  S23: {
+    publicCode: 'U23',
+    publicName: 'Ydelsessalg EU B2B',
+    rate: 0,
+    description: 'Ydelsessalg B2B til EU — omvendt betalingspligt',
+  },
+  S41: {
+    publicCode: 'U41',
+    publicName: 'Vareeksport (udenfor EU)',
+    rate: 0,
+    description: 'Varesalg B2B til lande udenfor EU — eksport, 0% moms',
+  },
+  S42: {
+    publicCode: 'U42',
+    publicName: 'Ydelsessalg udenfor EU',
+    rate: 0,
+    description: 'Ydelsessalg B2B til lande udenfor EU, 0% moms',
+  },
+  S82: {
+    publicCode: 'U82',
+    publicName: 'Momsfritaget salg',
+    rate: 0,
+    description: 'Momsfritaget salg efter momslovens §13 (undervisning, sundhed, forening)',
+  },
+  S81: {
+    publicCode: 'U81',
+    publicName: 'Udenfor momslovens område',
+    rate: 0,
+    description: 'Udenfor momslovens anvendelsesområde (f.eks. sponsorater uden modydelse)',
+  },
+  S62: {
+    publicCode: 'U62',
+    publicName: 'OSS varesalg DK→EU',
+    rate: 0,
+    description: 'OSS: B2C varesalg fra DK til andre EU-lande',
+  },
+  S63: {
+    publicCode: 'U63',
+    publicName: 'OSS varesalg EU/3.land',
+    rate: 0,
+    description: 'OSS: B2C varesalg fra andre EU-lande eller lande udenfor EU',
+  },
+  // ─── Køb (indgående moms) ───
   K25: {
     publicCode: 'I25',
     publicName: 'Indgående moms 25%',
     rate: 25,
-    description: 'Købsmoms — standard sats 25%',
+    description: 'Købsmoms indenlands — standard sats 25% (fuldt fradrag)',
   },
   K12: {
     publicCode: 'I12',
     publicName: 'Indgående moms 12%',
     rate: 12,
-    description: 'Købsmoms — nedsat sats 12%',
+    description: 'Købsmoms indenlands — nedsat sats 12%',
   },
   K0: {
     publicCode: 'I0',
     publicName: 'Indgående moms 0%',
     rate: 0,
-    description: 'Købsmoms 0% (fritaget)',
+    description: 'Køb uden moms / momsfritaget køb (ingen fradrag)',
   },
   KEU: {
     publicCode: 'IE',
     publicName: 'Indkøb EU (IGF)',
     rate: 25,
-    description: 'Indkøb fra EU-land (Indgående EU, IGF) — omvendt betalingspligt',
+    description: 'Varekøb fra EU-land (erhvervelsesmoms, IGF) — omvendt betalingspligt',
   },
   KUF: {
     publicCode: 'IF',
-    publicName: 'Indkøb udenfor EU (Import)',
+    publicName: 'Import (udenfor EU)',
     rate: 25,
-    description: 'Import fra land udenfor EU — omvendt betalingspligt',
+    description: 'Varekøb fra lande udenfor EU — importmoms, omvendt betalingspligt',
+  },
+  K26: {
+    publicCode: 'I26',
+    publicName: 'Ydelseskøb EU',
+    rate: 25,
+    description: 'Ydelseskøb fra EU — omvendt betalingspligt, fuldt fradrag',
+  },
+  K46: {
+    publicCode: 'I46',
+    publicName: 'Ydelseskøb udenfor EU',
+    rate: 25,
+    description: 'Ydelseskøb fra lande udenfor EU — omvendt betalingspligt, fuldt fradrag',
+  },
+  K020: {
+    publicCode: 'I020',
+    publicName: 'Skønsmæssigt fradrag',
+    rate: 25,
+    description: 'Køb indenlands, skønsmæssigt fradrag (blandet anvendelse)',
+  },
+  K110: {
+    publicCode: 'I110',
+    publicName: 'Delvis fradrag (pro rata)',
+    rate: 25,
+    description: 'Køb indenlands, delvis fradrag (pro rata for momsfrie/momspligtige aktiviteter)',
+  },
+  K070: {
+    publicCode: 'I070',
+    publicName: 'Repræsentation (25% fradrag)',
+    rate: 25,
+    description: 'Repræsentationsmoms, delvis fradragsberettiget (¼ fradrag)',
   },
   NONE: {
     publicCode: 'N',

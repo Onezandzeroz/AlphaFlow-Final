@@ -1,4 +1,19 @@
 /**
+ * iXBRL Regnskab Special — BASIS eksport
+ *
+ * ADVARSEL: Denne eksport er en basis DCCA-taxonomy-eksport, ikke en fuld
+ * årsregnskabsindberetning. Følgende sektioner mangler og skal tilføjes
+ * manuelt før indsendelse til Erhvervsstyrelsen:
+ *   - Ledelsesberetning (management report)
+ *   - Noter (notes to the financial statements)
+ *   - Revisorerklæring (auditor's statement)
+ *   - Egenkapitalopgørelse (statement of changes in equity)
+ *   - Likviditetsopgørelse (cash-flow statement, if applicable)
+ *
+ * Virksomheder med behov for dimensionel indberetning skal komplettere
+ * filen manuelt før endelig indsendelse.
+ */
+/**
  * Annual Report iXBRL Generator — Regnskab Special
  *
  * Generates an inline XBRL (iXBRL) document for Danish annual accounts
@@ -174,12 +189,19 @@ export async function generateAnnualReportXBRL(
   // XBRL hidden resources
   const hiddenResources = head.ele('ix:resources');
 
+  // schemaRef — required for XBRL validation. Skal være det første barn af
+  // ix:resources, før contexts og units. Peger på DCCA-taxonomy entry point.
+  hiddenResources.ele('link:schemaRef', {
+    'xlink:href': 'https://xbrl.dcca.dk/dk-gaap/ci/2024-01-01/dk-gaap-ci-2024-01-01.xsd',
+    'xlink:type': 'simple',
+  });
+
   // Contexts
   const context1 = hiddenResources.ele('xbrli:context', { id: 'c1' });
   const entity = context1.ele('xbrli:entity');
   entity.ele('xbrli:identifier', {
     scheme: 'http://cvr.dk',
-  }).txt(cvrNumber.length === 8 ? `0${cvrNumber}` : cvrNumber);
+  }).txt(cvrNumber);
   context1.ele('xbrli:period')
     .ele('xbrli:instant').txt(yearEndStr);
 
@@ -187,7 +209,7 @@ export async function generateAnnualReportXBRL(
   const entity2 = context2.ele('xbrli:entity');
   entity2.ele('xbrli:identifier', {
     scheme: 'http://cvr.dk',
-  }).txt(cvrNumber.length === 8 ? `0${cvrNumber}` : cvrNumber);
+  }).txt(cvrNumber);
   const period2 = context2.ele('xbrli:period');
   period2.ele('xbrli:startDate').txt(yearStartStr);
   period2.ele('xbrli:endDate').txt(yearEndStr);

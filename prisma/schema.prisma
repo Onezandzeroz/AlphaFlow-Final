@@ -82,16 +82,30 @@ enum PeriodStatus {
 }
 
 enum VATCode {
-  S25
-  S12
-  S0
-  SEU
-  K25
-  K12
-  K0
-  KEU
-  KUF
-  NONE
+  // ─── Salg (udgående moms) — Standardkontoplan 2026 ───
+  S25    // Salg indenlands, 25% moms
+  S12    // Salg indenlands, 12% moms (levnedsmidler)
+  S0     // Salg indenlands, 0% moms (momspligtig med 0-sats)
+  SEU    // Varesalg B2B til EU (intra-community supply, IGS)
+  S23    // Ydelsessalg B2B til EU, 0% moms (omvendt betalingspligt)
+  S41    // Varesalg B2B til lande udenfor EU, 0% moms (eksport)
+  S42    // Ydelsessalg B2B til lande udenfor EU, 0% moms
+  S82    // Momselfritaget salg (momslovens fritagelsesbestemmelser — undervisning, sundhed, forening)
+  S81    // Udenfor momslovens anvendelsesområde (f.eks. sponsorater)
+  S62    // OSS: B2C varesalg fra DK til andre EU-lande
+  S63    // OSS: B2C varesalg fra andre EU-lande / udenfor EU
+  // ─── Køb (indgående moms) — Standardkontoplan 2026 ───
+  K25    // Køb indenlands, 25% indgående moms (fuldt fradrag)
+  K12    // Køb indenlands, 12% indgående moms
+  K0     // Køb uden moms / momsfritaget køb (ingen fradrag)
+  KEU    // Varekøb fra EU (erhvervelsesmoms, IGF — omvendt betalingspligt)
+  KUF    // Varekøb fra lande udenfor EU (importmoms, omvendt betalingspligt)
+  K26    // Ydelseskøb fra EU (omvendt betalingspligt, fuldt fradrag)
+  K46    // Ydelseskøb fra lande udenfor EU (omvendt betalingspligt, fuldt fradrag)
+  K020   // Køb indenlands, skønsmæssigt fradrag
+  K110   // Køb indenlands, delvis fradrag (pro rata)
+  K070   // Repræsentationsmoms, delvis fradragsberettiget (25%)
+  NONE   // Ingen moms / ikke momspligtig
 }
 
 enum RecurringFrequency {

@@ -3,22 +3,28 @@
 /**
  * VATCodeSelect — a reusable dropdown for selecting Danish VAT codes.
  *
- * This is the "Solution B" version: it is CODE-BASED, meaning `value` is the
- * VAT code string (e.g. "K25") and `onValueChange` returns the code. This
- * removes the rate-ambiguity problem (K25/KEU/KUF all = 25%) and lets the
- * backend post each line to the correct VAT account with the correct code.
- *
- * The trigger displays the rate (looked up from VAT_RATE_MAP) for compactness,
- * while the dropdown items show the code badge + rate + name.
+ * Viser alle tilgængelige momskoder fra Standardkontoplan 2026, grupperet
+ * efter kategori (Salg indenlands, Salg til EU, Køb indenlands, etc.).
  *
  * Direction:
- *   - "output" → shows sales codes (S25, S12, S0, SEU) for invoices/sales
- *   - "input"  → shows purchase codes (K25, K12, K0, KEU, KUF) for purchases
- *   - "all"    → shows both groups (for filters / generic use)
+ *   - "output" → viser salgskoder (S-koder)
+ *   - "input"  → viser købskoder (K-koder)
+ *   - "all"    → viser begge grupper (til filtre / generel brug)
+ *
+ * Værdien er altid selve momskoden (f.eks. "K25"), og onValueChange
+ * returnerer koden. Bagenden bruger koden til at poste til den korrekte
+ * moms-konto med den korrekte sats.
  */
 
-import { VAT_CODE_TO_PUBLIC_MAPPING } from '@/lib/standard-chart-of-accounts';
-import { OUTPUT_VAT_CODES, INPUT_VAT_CODES, VAT_RATE_MAP } from '@/lib/vat-codes';
+import {
+  OUTPUT_VAT_CODES,
+  INPUT_VAT_CODES,
+  VAT_RATE_MAP,
+  VAT_CODE_INFO,
+  VAT_CATEGORY_LABELS_DA,
+  VAT_CATEGORY_LABELS_EN,
+  type VATCategory,
+} from '@/lib/vat-codes';
 import { useTranslation } from '@/lib/use-translation';
 import {
   Select,
@@ -49,7 +55,8 @@ interface VATCodeSelectProps {
 interface CodeEntry {
   code: string;
   rate: number;
-  name: string;
+  category: VATCategory;
+  shortName: string;
   description: string;
 }
 
@@ -63,54 +70,81 @@ export function VATCodeSelect({
 }: VATCodeSelectProps) {
   const { language } = useTranslation();
   const isDa = language === 'da';
+  const labels = isDa ? VAT_CATEGORY_LABELS_DA : VAT_CATEGORY_LABELS_EN;
 
-  // Build the list of code entries from the canonical mapping.
-  const outputCodes: CodeEntry[] = OUTPUT_VAT_CODES.map((code) => {
-    const m = VAT_CODE_TO_PUBLIC_MAPPING[code];
-    return { code, rate: m.rate, name: m.publicName, description: m.description };
-  });
-  const inputCodes: CodeEntry[] = INPUT_VAT_CODES.map((code) => {
-    const m = VAT_CODE_TO_PUBLIC_MAPPING[code];
-    return { code, rate: m.rate, name: m.publicName, description: m.description };
-  });
+  // Byg liste af kode-entries fra VAT_CODE_INFO
+  const buildEntries = (codes: readonly string[]): CodeEntry[] => {
+    return codes
+      .map((code) => {
+        const info = VAT_CODE_INFO[code];
+        if (!info) return null;
+        return {
+          code: info.code,
+          rate: info.rate,
+          category: info.category,
+          shortName: info.shortName,
+          description: info.description,
+        };
+      })
+      .filter((e): e is CodeEntry => e !== null);
+  };
 
-  // The display rate for the trigger.
+  const outputEntries = buildEntries(OUTPUT_VAT_CODES);
+  const inputEntries = buildEntries(INPUT_VAT_CODES);
+
+  // Gruppér entries efter kategori for overskuelighed
+  const groupByCategory = (entries: CodeEntry[]): Array<{ category: VATCategory; codes: CodeEntry[] }> => {
+    const groups = new Map<VATCategory, CodeEntry[]>();
+    // Definér rækkefølge af kategorier
+    const categoryOrder: VATCategory[] = [
+      'salg_indenlands',
+      'salg_eu',
+      'salg_udland',
+      'salg_oss',
+      'salg_sarlig',
+      'kob_indenlands',
+      'kob_eu',
+      'kob_udland',
+      'kob_delvis',
+    ];
+    for (const cat of categoryOrder) {
+      const codes = entries.filter((e) => e.category === cat);
+      if (codes.length > 0) {
+        groups.set(cat, codes);
+      }
+    }
+    return Array.from(groups.entries()).map(([category, codes]) => ({ category, codes }));
+  };
+
+  const outputGroups = groupByCategory(outputEntries);
+  const inputGroups = groupByCategory(inputEntries);
+
+  // Trigger display
   const displayRate = VAT_RATE_MAP[value] ?? 0;
-  // Show the code when it differs from the "default" code at that rate
-  // (e.g. KEU, KUF, SEU are non-standard 25%/0% codes). K25 is the default
-  // input-25% code, S25 is the default output-25% code, K0 is the default
-  // input-0% code, S0 is the default output-0% code. Always show the code
-  // so the user can distinguish KEU from K25, KUF from K25, SEU from S0, etc.
   const showCodeInTrigger = value && value !== 'NONE';
 
-  // Render a single group of codes. Each item uses the CODE as its value
-  // (unique per code) and displays a badge + rate + name.
-  const renderGroup = (label: string, codes: CodeEntry[]) => (
-    <SelectGroup key={label}>
+  // Render en gruppe af koder
+  const renderGroup = (category: VATCategory, codes: CodeEntry[]) => (
+    <SelectGroup key={category}>
       <SelectLabel className="text-xs font-semibold text-gray-500 dark:text-gray-400 px-2 py-1.5 select-none">
-        {label}
+        {labels[category]}
       </SelectLabel>
       {codes.map((entry) => (
         <SelectItem key={entry.code} value={entry.code} className="py-2">
           <div className="flex items-center gap-2 w-full">
-            <span className="inline-flex items-center justify-center min-w-[2.25rem] px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+            <span className="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300 border border-teal-200 dark:border-teal-800 shrink-0">
               {entry.code}
             </span>
-            <span className="font-medium tabular-nums">{entry.rate}%</span>
-            <span className="text-gray-500 dark:text-gray-400 truncate">{entry.name}</span>
+            <span className="font-medium tabular-nums shrink-0">{entry.rate}%</span>
+            <span className="text-gray-600 dark:text-gray-300 truncate">{entry.shortName}</span>
           </div>
         </SelectItem>
       ))}
     </SelectGroup>
   );
 
-  // Help text shown at the top of the dropdown explaining that these are the
-  // standard VAT codes from Standardkontoplan 2026, and that custom codes
-  // (e.g. S82 momcefritaget salg, partial deductions) can be configured in
-  // Settings → VAT → Custom codes.
-  const standardCodesHelpText = isDa
-    ? 'Standard momskoder fra Standardkontoplan 2026. Brugerdefinerede koder (f.eks. S82, delvis fradrag) kan tilføjes under Indstillinger → Moms → Koder.'
-    : 'Standard VAT codes from Standardkontoplan 2026. Custom codes (e.g. S82, partial deductions) can be added in Settings → VAT → Codes.';
+  // Tooltip-hjælpetekst for den valgte kode
+  const selectedInfo = VAT_CODE_INFO[value];
 
   return (
     <Select
@@ -118,9 +152,7 @@ export function VATCodeSelect({
       onValueChange={(code) => onValueChange(code)}
       disabled={disabled}
     >
-      <SelectTrigger className={`${triggerClassName} ${className || ''}`}>
-        {/* Show code badge + rate in trigger so user can distinguish
-            KEU from K25, KUF from K25, SEU from S0, etc. */}
+      <SelectTrigger className={`${triggerClassName} ${className || ''}`} title={selectedInfo?.description}>
         {showCodeInTrigger ? (
           <span className="flex items-center gap-1.5 font-medium tabular-nums">
             <span className="inline-flex items-center justify-center min-w-[1.75rem] px-1 py-0.5 rounded text-[9px] font-bold tracking-wide bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300 border border-teal-200 dark:border-teal-800 leading-none">
@@ -132,19 +164,13 @@ export function VATCodeSelect({
           <span className="font-medium tabular-nums">{displayRate}%</span>
         )}
       </SelectTrigger>
-      <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-80 overflow-y-auto min-w-[16rem]">
-        <div
-          className="px-2 py-1.5 mx-1 mt-1 mb-1 rounded-md bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 text-[10px] leading-snug text-gray-500 dark:text-gray-400 select-none"
-          role="note"
-        >
-          {standardCodesHelpText}
-        </div>
-        {direction === 'output' && renderGroup(isDa ? 'Salg (udgående moms)' : 'Sales (output VAT)', outputCodes)}
-        {direction === 'input' && renderGroup(isDa ? 'Køb (indgående moms)' : 'Purchases (input VAT)', inputCodes)}
+      <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-96 overflow-y-auto min-w-[20rem]">
+        {direction === 'output' && outputGroups.map((g) => renderGroup(g.category, g.codes))}
+        {direction === 'input' && inputGroups.map((g) => renderGroup(g.category, g.codes))}
         {direction === 'all' && (
           <>
-            {renderGroup(isDa ? 'Salg (udgående moms)' : 'Sales (output VAT)', outputCodes)}
-            {renderGroup(isDa ? 'Køb (indgående moms)' : 'Purchases (input VAT)', inputCodes)}
+            {outputGroups.map((g) => renderGroup(g.category, g.codes))}
+            {inputGroups.map((g) => renderGroup(g.category, g.codes))}
           </>
         )}
       </SelectContent>

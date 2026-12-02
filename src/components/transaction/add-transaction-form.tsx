@@ -218,6 +218,14 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   const [receiptNaturalWidth, setReceiptNaturalWidth] = useState<number | null>(null);
   const [originalWasPdf, setOriginalWasPdf] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  // ── Offset account (Modkonto) ──
+  // The account the purchase is PAID FROM — bank (1000-1999) or a creditor
+  // account (5000-5999). Required so the books reflect reality: paid via
+  // bank 1100, bank 1200, cash 1000, or a supplier/creditor account.
+  // Fixes Erhvervsstyrelsen R8: the user could not choose the offset account
+  // (bank/creditor/cash) and 1100 was hardcoded in the backend.
+  const [offsetAccountId, setOffsetAccountId] = useState<string>('');
+  const [offsetAccountError, setOffsetAccountError] = useState('');
   const [projectId, setProjectId] = useState<string | null>(null);
   // ── Project Mode (FASE 4) ──
   // Force the form's projectId to the active project when in project mode.
@@ -348,6 +356,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
       recurringStartDate,
       recurringEndDate,
       selectedAccountId,
+      offsetAccountId,
       projectId,
       purchaseLineItems: purchaseLines,
     },
@@ -367,6 +376,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         if (typeof draft.recurringStartDate === 'string') setRecurringStartDate(draft.recurringStartDate);
         if (typeof draft.recurringEndDate === 'string') setRecurringEndDate(draft.recurringEndDate);
         if (typeof draft.selectedAccountId === 'string') setSelectedAccountId(draft.selectedAccountId);
+        if (typeof draft.offsetAccountId === 'string') setOffsetAccountId(draft.offsetAccountId);
         if (draft.projectId === null || typeof draft.projectId === 'string') {
           // In project mode, ignore any draft project — always use the active project.
           // `activeProjectId` is `string | null | undefined` from the store; coerce
@@ -402,6 +412,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     amount !== '' ||
     description.trim() !== '' ||
     selectedAccountId !== '' ||
+    offsetAccountId !== '' ||
     projectId !== null ||
     isRecurring ||
     currency !== 'DKK' ||
@@ -416,6 +427,10 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
   // ─── Data ───
   const [expenseAccounts, setExpenseAccounts] = useState<ExpenseAccount[]>([]);
+  // Offset (Modkonto) accounts: bank/cash (asset 1000-1999) + creditors
+  // (liability 5000-5999). Lets the user choose what the purchase is paid FROM.
+  // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded in the backend.
+  const [offsetAccounts, setOffsetAccounts] = useState<ExpenseAccount[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [recentDescriptions, setRecentDescriptions] = useState<RecentDescription[]>([]);
   const [descriptionsLoading, setDescriptionsLoading] = useState(false);
@@ -454,12 +469,20 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch expense accounts (6000-9500) on mount
+  // Fetch expense accounts (6000-9500) and offset accounts (bank 1000-1999,
+  // creditors 5000-5999) on mount. The offset accounts let the user choose
+  // what the purchase is paid FROM — fixes Erhvervsstyrelsen R8 where 1100
+  // was hardcoded in the backend and the user had no choice.
   useEffect(() => {
     async function fetchAccounts() {
       setAccountsLoading(true);
       try {
-        const expRes = await fetch('/api/accounts?type=EXPENSE');
+        const [expRes, assetRes, liabilityRes] = await Promise.all([
+          fetch('/api/accounts?type=EXPENSE'),
+          fetch('/api/accounts?type=ASSET'),
+          fetch('/api/accounts?type=LIABILITY'),
+        ]);
+
         if (expRes.ok) {
           const data = await expRes.json();
           const filtered = (data.accounts || []).filter(
@@ -470,6 +493,49 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           );
           setExpenseAccounts(filtered);
         }
+
+        // ── Offset accounts (Modkonto) ──
+        // Bank/cash: asset accounts with number 1000-1999
+        // Creditors: liability accounts with number 5000-5999
+        // Skip input-VAT (5410/5420) and output-VAT (4510/4520/7100/7110)
+        // accounts — those are reserved for VAT lines and should never be
+        // used as the offset (payment) account for a purchase.
+        const bankAccounts: ExpenseAccount[] = [];
+        const creditorAccounts: ExpenseAccount[] = [];
+        const vatAccountNumbers = new Set(['5410', '5420', '4510', '4520', '7100', '7110']);
+
+        if (assetRes.ok) {
+          const data = await assetRes.json();
+          for (const acc of (data.accounts || []) as ExpenseAccount[]) {
+            const num = parseInt(acc.number, 10);
+            if (num >= 1000 && num <= 1999) {
+              bankAccounts.push(acc);
+            }
+          }
+        }
+        if (liabilityRes.ok) {
+          const data = await liabilityRes.json();
+          for (const acc of (data.accounts || []) as ExpenseAccount[]) {
+            const num = parseInt(acc.number, 10);
+            if (num >= 5000 && num <= 5999 && !vatAccountNumbers.has(acc.number)) {
+              creditorAccounts.push(acc);
+            }
+          }
+        }
+
+        // Combine + sort by number; keep bank accounts first (lower numbers)
+        const allOffset = [...bankAccounts, ...creditorAccounts].sort(
+          (a, b) => parseInt(a.number, 10) - parseInt(b.number, 10)
+        );
+        setOffsetAccounts(allOffset);
+
+        // Default to 1100 (Bank) if it exists; otherwise the first bank
+        // account; otherwise leave empty so the user must pick one.
+        setOffsetAccountId((prev) => {
+          if (prev) return prev; // respect restored draft
+          const defaultBank = bankAccounts.find((a) => a.number === '1100');
+          return defaultBank?.id ?? bankAccounts[0]?.id ?? '';
+        });
       } catch { /* silent */ } finally {
         setAccountsLoading(false);
       }
@@ -528,6 +594,31 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   }, [expenseAccounts]);
 
   const selectedAccount = expenseAccounts.find((a) => a.id === selectedAccountId);
+
+  // ── Offset account grouping ──
+  // Group the offset accounts into "Bank/kasse" (1000-1999) and "Kreditorer"
+  // (5000-5999) so the dropdown shows them under separate headers, mirroring
+  // the groupedAccounts pattern used for expense accounts.
+  const groupedOffsetAccounts = useMemo(() => {
+    const bankAccounts = offsetAccounts.filter((acc) => {
+      const num = parseInt(acc.number, 10);
+      return num >= 1000 && num <= 1999;
+    });
+    const creditorAccounts = offsetAccounts.filter((acc) => {
+      const num = parseInt(acc.number, 10);
+      return num >= 5000 && num <= 5999;
+    });
+    const groups: Array<{ labelDa: string; labelEn: string; accounts: ExpenseAccount[] }> = [];
+    if (bankAccounts.length > 0) {
+      groups.push({ labelDa: 'Bank & kasse', labelEn: 'Bank & Cash', accounts: bankAccounts });
+    }
+    if (creditorAccounts.length > 0) {
+      groups.push({ labelDa: 'Kreditorer', labelEn: 'Creditors', accounts: creditorAccounts });
+    }
+    return groups;
+  }, [offsetAccounts]);
+
+  const selectedOffsetAccount = offsetAccounts.find((a) => a.id === offsetAccountId);
 
   // ─── Card data detection (for conditional account validation) ───
   // Only treat the receipt card as "having data" when there's an actual amount.
@@ -967,6 +1058,18 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     e.preventDefault();
     setError('');
     setAccountError('');
+    setOffsetAccountError('');
+
+    // Validate the offset (Modkonto) account — required for double-entry
+    // bookkeeping. The offset account is what the purchase is PAID FROM
+    // (bank, cash, or creditor). Without it, the books would be wrong.
+    // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded.
+    if (!offsetAccountId) {
+      setOffsetAccountError(isDa
+        ? 'Vælg en modkonto (bank eller kreditor) for at bogføre i dobbelt-posteringsregnskabet'
+        : 'Select an offset account (bank or creditor) for double-entry bookkeeping');
+      return;
+    }
 
     // Validate based on which cards have data
     // Only require selectedAccountId for the receipt-card single-line path.
@@ -1177,6 +1280,10 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           // Solution B: per-line items so the backend can create a proper
           // multi-line journal entry with per-line accounts + VAT codes.
           lineItems: txLineItems,
+          // Offset (Modkonto) account — what the purchase is PAID FROM
+          // (bank, cash, or creditor). The backend uses this for the payment
+          // line instead of hardcoded 1100. Fixes Erhvervsstyrelsen R8.
+          offsetAccountId: offsetAccountId || undefined,
           // Purchase credit note: tag the document + link the original purchase.
           // The amounts are already negative (set by the autofill handler or
           // entered manually), so the backend's existing isNegative branches
@@ -1259,7 +1366,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     } finally {
       setIsLoading(false);
     }
-  }, [date, amount, currency, exchangeRate, includesVAT, netAmount, parsedAmount, description, vatPercent, receiptFile, selectedAccountId, clearReceipt, onSuccess, isDa, handleMutationError, receiptCardHasData, purchaseLinesHasData, purchaseLines, purchaseLinesDate, lineTotals, isRecurring, recurringFrequency, recurringStartDate, recurringEndDate, clearDraft, isCreditNote, originalPurchaseId]);
+  }, [date, amount, currency, exchangeRate, includesVAT, netAmount, parsedAmount, description, vatPercent, receiptFile, selectedAccountId, offsetAccountId, clearReceipt, onSuccess, isDa, handleMutationError, receiptCardHasData, purchaseLinesHasData, purchaseLines, purchaseLinesDate, lineTotals, isRecurring, recurringFrequency, recurringStartDate, recurringEndDate, clearDraft, isCreditNote, originalPurchaseId]);
 
   // ─── RENDER ───
 
@@ -1318,6 +1425,73 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
           <Info className="h-3 w-3 shrink-0" />
           {isDa ? `Valgt: ${selectedAccount.number} ${selectedAccount.name}` : `Selected: ${selectedAccount.number} ${selectedAccount.nameEn || selectedAccount.name}`}
+        </p>
+      )}
+    </div>
+  );
+
+  // Shared: Offset account (Modkonto) select — bank/cash (1000-1999) +
+  // creditors (5000-5999). Lets the user pick what the purchase is paid FROM.
+  // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded in the backend
+  // and the user had no way to choose bank/creditor/cash.
+  const renderOffsetAccountSelect = () => (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <ArrowRightLeft className="h-4 w-4 text-[#0d9488] dark:text-[#2dd4bf]" />
+        <Label className="dark:text-gray-300 text-sm font-medium">
+          {isDa ? 'Modkonto' : 'Offset account'}
+        </Label>
+        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/20 dark:text-[#2dd4bf]">
+          {isDa ? 'Bank/kreditor' : 'Bank/Creditor'}
+        </span>
+        <span className="text-[10px] text-red-500 dark:text-red-400 ml-1">*</span>
+      </div>
+      <Select
+        value={offsetAccountId}
+        onValueChange={(val) => { setOffsetAccountId(val); setOffsetAccountError(''); }}
+        disabled={isLoading || accountsLoading}
+      >
+        <SelectTrigger className={`bg-gray-50 dark:bg-white/5 ${offsetAccountError ? 'border-red-400 dark:border-red-500' : ''}`}>
+          <SelectValue placeholder={accountsLoading
+            ? (isDa ? 'Indlæser konti...' : 'Loading accounts...')
+            : (isDa ? 'Vælg modkonto...' : 'Select offset account...')
+          } />
+        </SelectTrigger>
+        <SelectContent className="bg-white dark:bg-[#1a1f1e] max-h-72">
+          {groupedOffsetAccounts.length === 0 && !accountsLoading && (
+            <div className="px-2 py-3 text-xs text-gray-500 dark:text-gray-400 text-center">
+              {isDa
+                ? 'Ingen bank- eller kreditorkonti fundet. Gå til Kontoplan for at oprette dem.'
+                : 'No bank or creditor accounts found. Go to Chart of Accounts to create them.'}
+            </div>
+          )}
+          {groupedOffsetAccounts.map((group) => (
+            <SelectGroup key={group.labelDa}>
+              <SelectLabel className="text-xs font-semibold text-gray-500 dark:text-gray-400 px-2 py-1.5 select-none">
+                {isDa ? group.labelDa : group.labelEn}
+              </SelectLabel>
+              {group.accounts.map((acc) => (
+                <SelectItem key={acc.id} value={acc.id}>
+                  <span className="font-mono text-xs text-gray-500 dark:text-gray-400 mr-2">{acc.number}</span>
+                  {isDa ? acc.name : (acc.nameEn || acc.name)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          ))}
+        </SelectContent>
+      </Select>
+      {offsetAccountError && (
+        <p className="text-xs text-red-500 dark:text-red-400 flex items-center gap-1">
+          <AlertTriangle className="h-3 w-3 shrink-0" />
+          {offsetAccountError}
+        </p>
+      )}
+      {selectedOffsetAccount && (
+        <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
+          <Info className="h-3 w-3 shrink-0" />
+          {isDa
+            ? `Betaling via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.name}`
+            : `Paid via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.nameEn || selectedOffsetAccount.name}`}
         </p>
       )}
     </div>
@@ -1876,6 +2050,20 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     setReceiptNaturalWidth(null);
     setOriginalWasPdf(false);
     setSelectedAccountId('');
+    // Reset the offset account back to the default bank (1100) so the user
+    // doesn't have to re-select it for every purchase — they typically pay
+    // from the same bank account. If 1100 isn't available, fall back to the
+    // first bank account; if none, leave empty.
+    setOffsetAccountId(() => {
+      const defaultBank = offsetAccounts.find((a) => a.number === '1100');
+      if (defaultBank) return defaultBank.id;
+      const firstBank = offsetAccounts.find((a) => {
+        const num = parseInt(a.number, 10);
+        return num >= 1000 && num <= 1999;
+      });
+      return firstBank?.id ?? '';
+    });
+    setOffsetAccountError('');
     setProjectId(null);
     setPurchaseLines([{ ...EMPTY_LINE_ITEM }]);
     dateManuallySetRef.current = false;
@@ -1886,7 +2074,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     if (fileInputRef.current) fileInputRef.current.value = '';
     setError('');
     clearDraft();
-  }, [clearDraft, resetOCR]);
+  }, [clearDraft, resetOCR, offsetAccounts]);
 
   // ─── Compact layout (for mobile dialog) ───
   if (layout === 'compact') {
@@ -1963,6 +2151,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
         {renderExchangeRate()}
         {renderAccountSelect()}
+        {renderOffsetAccountSelect()}
         {/* Project selector */}
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
@@ -2237,6 +2426,12 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
             {/* ── 4. Fra konto ── */}
             {renderAccountSelect(!receiptCardHasData)}
+
+            {/* ── 4b. Modkonto (Offset account) — what the purchase is paid FROM ── */}
+            {/* Visible in BOTH the receipt-card path and the purchase-lines path
+                so the user can always choose bank/creditor/cash. Fixes
+                Erhvervsstyrelsen R8: previously 1100 was hardcoded. */}
+            {renderOffsetAccountSelect()}
 
             <div className="border-t border-gray-100 dark:border-white/5" />
 

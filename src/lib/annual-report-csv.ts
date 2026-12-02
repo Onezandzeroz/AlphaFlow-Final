@@ -32,7 +32,7 @@
  *   - Values: kun heltal (ingen decimaler, ingen tusindtalsseparator)
  *   - Fortegn: Debet = positivt (+ eller intet), Kredit = negativt (-)
  *   - Ingen sektionsheadere, sum-linjer, totaler eller tekst-intro/footer
- *   - Blokerede klasse A-konti filtreres fra (37 specifikke konti)
+ *   - Blokerede klasse A-konti filtreres fra (36 specifikke konti)
  *   - Ingen duplikerede kontonumre — hver officielle konto optræder højest én gang
  *     (sikres ved at aggregere over `officialBalances` Map med kontonummer som nøgle)
  *
@@ -83,7 +83,7 @@ const BLOCKED_CLASS_A_ACCOUNTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Official standard account lookup (number → name).
+ * Officiel standard account lookup (number → name).
  * Bruges til at få det korrekte kontonavn fra 2026 Standardkontoplanen.
  */
 const OFFICIAL_ACCOUNT_NAMES: ReadonlyMap<string, string> = (() => {
@@ -92,6 +92,21 @@ const OFFICIAL_ACCOUNT_NAMES: ReadonlyMap<string, string> = (() => {
     m.set(acc.number, acc.name);
   }
   return m;
+})();
+
+/**
+ * Set af officielle hovedkonto- / sum-konti (`isHeader === true`).
+ *
+ * Regnskab Basis afviser filer der indeholder header-konti — Erhvervsstyrelsen
+ * kræver udelukkende postérbare underkonti. Bygges én gang ved modul-load
+ * så opslag i `processMap` er O(1).
+ */
+const OFFICIAL_HEADER_ACCOUNTS: ReadonlySet<string> = (() => {
+  const s = new Set<string>();
+  for (const acc of OFFICIAL_STANDARD_CHART) {
+    if (acc.isHeader) s.add(acc.number);
+  }
+  return s;
 })();
 
 // ─── Core: Generate Annual Report CSV (Erhvervsstyrelsen compliant) ───────
@@ -185,6 +200,12 @@ export async function generateAnnualReportCSV(
 
       // Skip blocked class A accounts
       if (BLOCKED_CLASS_A_ACCOUNTS.has(officialNumber)) continue;
+
+      // Skip header/sum accounts — Regnskab Basis only accepts postable accounts.
+      // F.eks. FSR 1900 → 6412 ("Værdipapirer og kapitalandele") og
+      // FSR 9000 → 3571 ("Øvrige finansielle omkostninger") er hovedkonti og
+      // vil få filen afvist af Erhvervsstyrelsen.
+      if (OFFICIAL_HEADER_ACCOUNTS.has(officialNumber)) continue;
 
       // Compute net balance with correct sign
       // netBalance is already computed as: kredit-debit for REVENUE/EQUITY/LIABILITY, debit-kredit for ASSET/EXPENSE
