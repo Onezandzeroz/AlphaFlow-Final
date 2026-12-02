@@ -67,11 +67,25 @@ import {
 
 // ─── Readable ID helper ─────────────────────────────────────────────────────
 
-function ReadableId({ id, label }: { id: string; label?: string }) {
+function ReadableId({ id, label, createdAt }: { id: string; label?: string; createdAt?: string }) {
   const [copied, setCopied] = useState(false);
-  const display = id.length > 12
-    ? `${id.slice(0, 8)}…${id.slice(-4)}`
-    : id;
+
+  // Generate a human-readable reference from a cuid + timestamp.
+  // Format: "LOG-YYYYMMDD-####" where #### is the last 4 chars of the ID.
+  // This gives the user a short, memorable reference they can communicate
+  // (e.g. "LOG-20261202-7K3M") while the full cuid remains available
+  // via click-to-copy + tooltip for technical debugging.
+  const display = (() => {
+    try {
+      const datePart = createdAt
+        ? new Date(createdAt).toISOString().slice(0, 10).replace(/-/g, '')
+        : new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const suffix = id.slice(-4).toUpperCase();
+      return `LOG-${datePart}-${suffix}`;
+    } catch {
+      return id.length > 12 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+    }
+  })();
 
   const handleCopy = async () => {
     try {
@@ -1186,7 +1200,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
 
       {/* Detail Dialog */}
       <Dialog open={!!detailLog} onOpenChange={(open) => { if (!open) setDetailLog(null); }}>
-        <DialogContent className="bg-white dark:bg-[#1a1f1e] max-w-2xl max-h-[85vh] overflow-hidden p-0 gap-0">
+        <DialogContent className="bg-white dark:bg-[#1a1f1e] max-w-2xl p-0 gap-0">
           {detailLog && (() => {
             const meta = detailLog.metadata as Record<string, any> | null;
 
@@ -1287,7 +1301,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                 {/* ── Gradient Accent Bar ──────────────────────────── */}
                 <div className="h-1.5 w-full bg-gradient-to-r from-[#0d9488] via-teal-400 to-emerald-400 shrink-0" />
 
-                <div className="overflow-y-auto max-h-[calc(85vh-6px)] px-6 py-5 space-y-5">
+                <div className="px-6 py-5 space-y-5">
                   {/* ── Header ────────────────────────────────────── */}
                   <div>
                     <DialogHeader>
@@ -1331,32 +1345,36 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                         <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
                           {isDanish ? 'Log-ID' : 'Log ID'}
                         </span>
-                        <ReadableId id={detailLog.id} label={isDanish ? 'Log-ID' : 'Log ID'} />
+                        <ReadableId id={detailLog.id} label={isDanish ? 'Log-ID' : 'Log ID'} createdAt={detailLog.createdAt} />
                       </div>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2.5 sm:col-span-2">
                         <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
                           {isDanish ? 'Bruger' : 'User'}
                         </span>
-                        <span className="text-sm text-gray-900 dark:text-gray-100 font-medium" title={getUserDetail(detailLog)}>
-                          {getUserDisplayName(detailLog, language)}
-                        </span>
-                        {detailLog.user?.email && (
-                          <span className="text-xs text-gray-400 dark:text-gray-500">{detailLog.user.email}</span>
-                        )}
+                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                          <span className="text-sm text-gray-900 dark:text-gray-100 font-medium break-words" title={getUserDetail(detailLog)}>
+                            {getUserDisplayName(detailLog, language)}
+                          </span>
+                          {detailLog.user?.email && (
+                            <span className="text-xs text-gray-400 dark:text-gray-500 break-all">{detailLog.user.email}</span>
+                          )}
+                        </div>
                       </div>
                       {detailLog.entityId && (
-                        <div className="flex items-center gap-2.5 sm:col-span-2">
+                        <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2.5 sm:col-span-2">
                           <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
                             {isDanish ? 'Entitet' : 'Entity'}
                           </span>
-                          <span className="text-sm text-gray-900 dark:text-gray-100 font-medium">
-                            {getEntityDescription(detailLog, language)}
-                          </span>
-                          {detailLog.company && (
-                            <span className="text-xs text-gray-400 dark:text-gray-500">
-                              {detailLog.company.name}
+                          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                            <span className="text-sm text-gray-900 dark:text-gray-100 font-medium break-words">
+                              {getEntityDescription(detailLog, language)}
                             </span>
-                          )}
+                            {detailLog.company && (
+                              <span className="text-xs text-gray-400 dark:text-gray-500 break-words">
+                                {detailLog.company.name}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
