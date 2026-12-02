@@ -696,19 +696,6 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
           scrolling through the raw AuditLog table. */}
       <SecurityAlertsPanel />
 
-      {/* R3 fix — Erhvervsstyrelsen spørger "Hvor finder jeg Transaktionsnummer?"
-          I AlphaFlow er bilagsnummer og transaktionsnummer det samme: én fortløbende
-          nummerserie der løber uendeligt (Bogføringsloven §14 + BEK 97 Bilag 2, række 11).
-          Denne info-banner gør det klart for revisorer, at de skal søge på bilagsnr. for
-          at finde en bestemt transaktion. */}
-      <div className="rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 p-3">
-        <p className="text-xs text-blue-700 dark:text-blue-300">
-          {isDanish
-            ? 'I AlphaFlow er bilagsnummer og transaktionsnummer det samme — én fortløbende nummerserie der løber uendeligt. Søg efter bilagsnummer for at finde en bestemt transaktion.'
-            : 'In AlphaFlow, the voucher number and transaction number are the same — one continuous, never-resetting sequence. Search by voucher number to find a specific transaction.'}
-        </p>
-      </div>
-
       {/* Summary Stats */}
       {logs.length > 0 && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
