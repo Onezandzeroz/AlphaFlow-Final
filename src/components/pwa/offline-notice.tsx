@@ -1,12 +1,18 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { toast } from '@/lib/hermes-toast';
 import { WifiOff } from 'lucide-react';
 import { useTranslation } from '@/lib/use-translation';
 
 export function OfflineNotice() {
   const { t } = useTranslation();
+  // Track whether the user has ACTUALLY been offline at least once during
+  // this session. Without this, the "back online" toast fires on every
+  // initial mount where navigator.onLine === true — including the very
+  // first page load and any SPA re-render — which is excessive and
+  // confusing (the user was never offline to begin with).
+  const wasActuallyOffline = useRef(false);
 
   // Use useSyncExternalStore for hydration-safe online status
   const isOffline = useSyncExternalStore(
@@ -24,6 +30,9 @@ export function OfflineNotice() {
 
   useEffect(() => {
     if (isOffline) {
+      // User is offline — mark that we've seen an offline state so the
+      // "back online" toast can fire when connectivity returns.
+      wasActuallyOffline.current = true;
       toast.warning(t('offlineTitle'), {
         description: t('offlineDescription'),
         icon: <WifiOff className="h-4 w-4" />,
@@ -31,11 +40,18 @@ export function OfflineNotice() {
         id: 'offline-notice',
       });
     } else {
-      toast.success(t('onlineTitle'), {
-        description: t('onlineDescription'),
-        duration: 3000,
-        id: 'online-notice',
-      });
+      // Only show "back online" toast if the user was ACTUALLY offline
+      // at some point in this session. This prevents the toast from
+      // firing on initial mount / page load when the user was never
+      // offline.
+      if (wasActuallyOffline.current) {
+        toast.success(t('onlineTitle'), {
+          description: t('onlineDescription'),
+          duration: 3000,
+          id: 'online-notice',
+        });
+        wasActuallyOffline.current = false; // reset — only show once per offline episode
+      }
       toast.dismiss('offline-notice');
     }
   }, [isOffline, t]);
