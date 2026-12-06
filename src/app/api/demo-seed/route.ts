@@ -4,7 +4,7 @@ import { seedChartOfAccounts } from '@/lib/seed-chart-of-accounts';
 import { JournalEntryStatus, VATCode } from '@prisma/client';
 import { logger } from '@/lib/logger';
 import { tenantFilter, companyScope, Permission } from '@/lib/rbac';
-import { auditLog } from '@/lib/audit';
+import { auditLog, auditCreate } from '@/lib/audit';
 import { withGuard } from '@/lib/route-guard';
 
 // ─── Demo Data Constants ──────────────────────────────────────────
@@ -1671,7 +1671,11 @@ async function seedDemoData(userId: string): Promise<Record<string, number>> {
   }
 
   // 7. Create journal entries (3 years, DRAFT only for current month)
+  // Each POSTED entry gets a sequential voucherNumber (bilagsnummer) and an
+  // audit log entry with voucherNumber in changes — so the audit log detail
+  // dialog can display the bilagsnr./transaktionsnr. field (R3 fix).
   let journalEntriesCount = 0;
+  let voucherSeq = 1; // sequential voucher counter for demo seed
   const expandedJE = expandJournalEntries(START_YEAR, CURRENT_YEAR, CURRENT_MONTH);
   for (const je of expandedJE) {
     const totalDebit = je.lines.reduce((s, l) => s + l.debit, 0);
@@ -1692,11 +1696,15 @@ async function seedDemoData(userId: string): Promise<Record<string, number>> {
       continue;
     }
 
-    await db.journalEntry.create({
+    // Assign voucherNumber to POSTED entries (DRAFT entries get NULL)
+    const voucherNumber = je.status === 'POSTED' ? String(voucherSeq++) : null;
+
+    const createdJE = await db.journalEntry.create({
       data: {
         date: new Date(je.date),
         description: je.description,
         reference: je.reference,
+        voucherNumber,
         status: je.status,
         cancelled: false,
         userId,
@@ -1716,7 +1724,36 @@ async function seedDemoData(userId: string): Promise<Record<string, number>> {
         },
       },
     });
+
+    // Create audit log for POSTED entries with voucherNumber in changes
+    // so the audit log detail dialog shows the bilagsnr./transaktionsnr. field
+    if (je.status === 'POSTED' && voucherNumber) {
+      await auditCreate(
+        userId,
+        'JournalEntry',
+        createdJE.id,
+        {
+          date: je.date,
+          description: je.description,
+          reference: je.reference,
+          voucherNumber,
+          status: je.status,
+          lineCount: je.lines.length,
+        },
+        { source: 'demo_seed' },
+        companyId
+      );
+    }
     journalEntriesCount++;
+  }
+
+  // Update Company.nextJournalSequence so future postings continue from the
+  // correct number (not 1, which would collide with demo entries)
+  if (voucherSeq > 1) {
+    await db.company.update({
+      where: { id: companyId },
+      data: { nextJournalSequence: voucherSeq },
+    });
   }
 
   // 8. Create fiscal periods (3 years × 12 months)

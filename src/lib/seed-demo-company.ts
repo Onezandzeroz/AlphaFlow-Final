@@ -14,6 +14,7 @@
 import { db } from '@/lib/db'
 import { seedChartOfAccounts } from '@/lib/seed-chart-of-accounts'
 import { assignVoucherNumberIfPosted } from '@/lib/voucher-number'
+import { auditCreate } from '@/lib/audit'
 import {
   TransactionType,
   InvoiceStatus,
@@ -1521,6 +1522,33 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
 
       return entry
     })
+
+    // Create audit log for POSTED entries with voucherNumber in changes
+    // so the audit log detail dialog shows the bilagsnr./transaktionsnr. field (R3 fix)
+    if (je.status === 'POSTED') {
+      // Re-fetch to get the assigned voucherNumber
+      const postedEntry = await db.journalEntry.findUnique({
+        where: { id: created.id },
+        select: { voucherNumber: true },
+      })
+      if (postedEntry?.voucherNumber) {
+        await auditCreate(
+          systemUserId,
+          'JournalEntry',
+          created.id,
+          {
+            date: je.date,
+            description: je.description,
+            reference: je.reference ?? null,
+            voucherNumber: postedEntry.voucherNumber,
+            status: je.status,
+            lineCount: je.lines.length,
+          },
+          { source: 'demo_seed' },
+          demoCompanyId
+        )
+      }
+    }
     jeCount++
   }
   console.log(`[seed-demo-company] Created ${jeCount} journal entries`)
@@ -1689,6 +1717,41 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
   jeCount++
 
   console.log(`[seed-demo-company] Created 7 EU/special VAT journal entries (total: ${jeCount})`)
+
+  // ── Create audit logs for the 7 EU/special VAT journal entries ──
+  // (R3 fix — audit log detail dialog needs voucherNumber in changes to
+  // display the bilagsnr./transaktionsnr. field)
+  const specialJEIds = [
+    { id: euSaleJE.id, date: d(CURRENT_YEAR, 3, 15), description: 'EU-salg til Berlin Digital GmbH (IGS, 0% moms)', reference: 'EU-SALG-001', lineCount: 2 },
+    { id: euPurchaseJE.id, date: d(CURRENT_YEAR, 4, 10), description: 'EU-køb fra Stockholm Cloud Services AB (omvendt betalingspligt)', reference: 'EU-KØB-001', lineCount: 4 },
+    { id: importJE.id, date: d(CURRENT_YEAR, 5, 20), description: 'Import fra Global Tech Solutions Inc. (importmoms)', reference: 'IMPORT-001', lineCount: 4 },
+    { id: s12JE.id, date: d(CURRENT_YEAR, 6, 12), description: 'Annoncering i Aarhus Mediehus (12% moms)', reference: 'S12-SALG-001', lineCount: 3 },
+    { id: s0JE.id, date: d(CURRENT_YEAR, 7, 8), description: 'Eksport til Global Tech Solutions Inc. (0% moms)', reference: 'EKSPORT-001', lineCount: 2 },
+    { id: creditNoteJE.id, date: d(CURRENT_YEAR, 8, 5), description: 'Kreditnota — returneret vare til DataDrift ApS', reference: 'KREDITNOTA-001', lineCount: 3 },
+  ]
+  for (const special of specialJEIds) {
+    const posted = await db.journalEntry.findUnique({
+      where: { id: special.id },
+      select: { voucherNumber: true },
+    })
+    if (posted?.voucherNumber) {
+      await auditCreate(
+        systemUserId,
+        'JournalEntry',
+        special.id,
+        {
+          date: special.date,
+          description: special.description,
+          reference: special.reference,
+          voucherNumber: posted.voucherNumber,
+          status: 'POSTED',
+          lineCount: special.lineCount,
+        },
+        { source: 'demo_seed' },
+        demoCompanyId
+      )
+    }
+  }
 
   // ─── 6. Fiscal Periods ────────────────────────────────────────
   console.log('[seed-demo-company] Creating fiscal periods...')
