@@ -99,14 +99,15 @@ function ReadableId({ id, label, createdAt }: { id: string; label?: string; crea
   };
 
   return (
-    <TooltipProvider>
+    <TooltipProvider delayDuration={300}>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 text-xs bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 px-2 py-1 rounded font-mono text-gray-600 dark:text-gray-400 transition-colors cursor-pointer group"
+            className="inline-flex items-center gap-1.5 text-xs bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 px-2 py-1 rounded font-mono text-gray-600 dark:text-gray-400 transition-colors cursor-pointer group whitespace-nowrap"
             aria-label={label ? `Kopiér ${label}` : 'Kopiér ID'}
+            tabIndex={-1}
           >
             <span>{display}</span>
             {copied ? (
@@ -1360,7 +1361,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                           </div>
                         );
                       })()}
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 sm:col-span-2">
                         <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
                           {isDanish ? 'Log-ID' : 'Log ID'}
                         </span>
