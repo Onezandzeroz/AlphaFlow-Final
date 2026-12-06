@@ -2064,130 +2064,147 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     </div>
   );
 
-  // ─── Line items card content (matches invoice line items pattern) ───
+  // ─── Line items card content ───
+  // A real <table> (auto layout) so EVERY line shares the same column
+  // positions: labels live in one header row, columns are vertically aligned
+  // across lines, and the description column (width:100%) is the flexible
+  // one — it yields width when other columns need more room (wide VAT codes,
+  // long amounts) so text/numbers are never clipped. Narrow viewports scroll
+  // horizontally (min-w) instead of squishing or wrapping the columns.
   const renderLineItems = () => (
     <div className="space-y-4">
-      {purchaseLines.map((item, index) => (
-        <div key={index} className="flex flex-col gap-3 p-4 rounded-lg border border-gray-100/50 dark:border-white/5 bg-gray-50/50 dark:bg-white/[0.02]">
-          <div className="flex flex-wrap gap-3 items-end">
-            {/* Account selector */}
-            <div className="w-48 space-y-1">
-              <div className="flex items-center gap-1.5">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[840px]">
+        <thead>
+          <tr className="border-b border-gray-200 dark:border-white/10">
+            <th className="px-2 pb-2 text-left min-w-[10rem]">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">
                 <BookOpen className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <Label className="text-xs text-gray-500 dark:text-gray-400">
-                  {isDa ? 'Konto' : 'Account'}
-                </Label>
+                {isDa ? 'Konto' : 'Account'}
                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-600/10 text-emerald-600 dark:bg-emerald-400/20 dark:text-emerald-400">
                   6xxx–9xxx
                 </span>
-                {purchaseLinesHasData && (item.description?.trim() || item.unitPrice !== 0) && <span className="text-[10px] text-red-500 dark:text-red-400 ml-1">*</span>}
-              </div>
-              <Select
-                value={item.accountId}
-                onValueChange={(val) => updatePurchaseLineItem(index, 'accountId', val)}
-                disabled={isLoading}
-              >
-                <SelectTrigger className="h-10 bg-gray-50 dark:bg-white/5">
-                  <SelectValue placeholder={isDa ? 'Vælg konto...' : 'Select account...'} />
-                </SelectTrigger>
-                <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-72 overflow-y-auto">
-                  {groupedAccounts.map((group) => (
-                    <SelectGroup key={group.labelDa}>
-                      <SelectLabel className="text-xs font-semibold text-gray-500 dark:text-gray-400 px-2 py-1.5 select-none">
-                        {isDa ? group.labelDa : group.labelEn} ({group.accounts[0]?.number.slice(0, 1)}xxx)
-                      </SelectLabel>
-                      {group.accounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          <span className="font-mono text-xs text-gray-500 dark:text-gray-400 mr-2">{acc.number}</span>
-                          {isDa ? acc.name : (acc.nameEn || acc.name)}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-              {item.accountId && (() => {
-                const acc = expenseAccounts.find((a) => a.id === item.accountId);
-                return acc ? (
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                    <Info className="h-3 w-3 shrink-0" />
-                    {isDa ? `Valgt: ${acc.number} ${acc.name}` : `Selected: ${acc.number} ${acc.nameEn || acc.name}`}
-                  </p>
-                ) : null;
-              })()}
-            </div>
-            {/* Description */}
-            <div className="flex-1 min-w-[180px] space-y-1">
-              <Label className="text-xs text-gray-500 dark:text-gray-400">{t('itemDescription')}</Label>
-              <Input
-                value={item.description}
-                onChange={(e) => updatePurchaseLineItem(index, 'description', e.target.value)}
-                placeholder={t('itemDescription')}
-                className="h-10 bg-white dark:bg-white/5"
-              />
-            </div>
-            {/* Quantity */}
-            <div className="w-20 space-y-1">
-              <Label className="text-xs text-gray-500 dark:text-gray-400">{t('quantity')}</Label>
-              <Input
-                type="number"
-                min="1"
-                value={item.quantity}
-                onChange={(e) => updatePurchaseLineItem(index, 'quantity', parseFloat(e.target.value) || 0)}
-                className="h-10 bg-white dark:bg-white/5 text-center"
-              />
-            </div>
-            {/* Unit Price */}
-            <div className="w-28 space-y-1">
-              <Label className="text-xs text-gray-500 dark:text-gray-400">{t('unitPrice')}</Label>
-              {/* Allow negative unit prices for discount/rebate lines.
+                <span className="text-[10px] text-red-500 dark:text-red-400">*</span>
+              </span>
+            </th>
+            <th className="px-2 pb-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 w-full">
+              {t('itemDescription')}
+            </th>
+            <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[4rem]">{t('quantity')}</th>
+            <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[6rem]">{t('unitPrice')}</th>
+            <th className="px-2 pb-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[7.5rem]">{t('vatPercent')}</th>
+            <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[7rem]">{t('amount')}</th>
+            <th className="w-10" aria-hidden="true" />
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100 dark:divide-white/5">
+          {purchaseLines.map((item, index) => (
+            <tr key={index} className="transition-colors hover:bg-gray-50/60 dark:hover:bg-white/[0.02]">
+              {/* Account */}
+              <td className="px-2 py-2 align-middle">
+                <Select
+                  value={item.accountId}
+                  onValueChange={(val) => updatePurchaseLineItem(index, 'accountId', val)}
+                  disabled={isLoading}
+                >
+                  <SelectTrigger
+                    className="h-10 w-full bg-white dark:bg-white/5"
+                    title={(() => {
+                      const acc = expenseAccounts.find((a) => a.id === item.accountId);
+                      return acc ? `${acc.number} ${isDa ? acc.name : (acc.nameEn || acc.name)}` : undefined;
+                    })()}
+                  >
+                    <SelectValue placeholder={isDa ? 'Vælg konto...' : 'Select account...'} />
+                  </SelectTrigger>
+                  <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-72 overflow-y-auto">
+                    {groupedAccounts.map((group) => (
+                      <SelectGroup key={group.labelDa}>
+                        <SelectLabel className="text-xs font-semibold text-gray-500 dark:text-gray-400 px-2 py-1.5 select-none">
+                          {isDa ? group.labelDa : group.labelEn} ({group.accounts[0]?.number.slice(0, 1)}xxx)
+                        </SelectLabel>
+                        {group.accounts.map((acc) => (
+                          <SelectItem key={acc.id} value={acc.id}>
+                            <span className="font-mono text-xs text-gray-500 dark:text-gray-400 mr-2">{acc.number}</span>
+                            {isDa ? acc.name : (acc.nameEn || acc.name)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </td>
+              {/* Description — the flexible column (w-full in the header) */}
+              <td className="px-2 py-2 align-middle">
+                <Input
+                  value={item.description}
+                  onChange={(e) => updatePurchaseLineItem(index, 'description', e.target.value)}
+                  placeholder={t('itemDescription')}
+                  className="h-10 w-full bg-white dark:bg-white/5"
+                />
+              </td>
+              {/* Quantity */}
+              <td className="px-2 py-2 align-middle">
+                <Input
+                  type="number"
+                  min="1"
+                  value={item.quantity}
+                  onChange={(e) => updatePurchaseLineItem(index, 'quantity', parseFloat(e.target.value) || 0)}
+                  className="h-10 w-full text-right bg-white dark:bg-white/5 tabular-nums"
+                />
+              </td>
+              {/* Unit Price — allow negative values for discount/rebate lines.
                   The browser default min="0" blocked legitimate discounts,
                   e.g. an invoice line representing a discount carries a
                   negative amount that should reduce the purchase total. */}
-              <Input
-                type="number"
-                step="0.01"
-                value={item.unitPrice || ''}
-                onChange={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  updatePurchaseLineItem(index, 'unitPrice', isNaN(parsed) ? 0 : parsed);
-                }}
-                className={`h-10 bg-white dark:bg-white/5 text-right ${item.unitPrice < 0 ? 'text-red-600 dark:text-red-400 font-medium' : ''}`}
-              />
-            </div>
-            {/* VAT % */}
-            <div className="w-20 space-y-1">
-              <Label className="text-xs text-gray-500 dark:text-gray-400">{t('vatPercent')}</Label>
-              <VATCodeSelect
-                value={item.vatCode}
-                onValueChange={(code) => {
-                  updatePurchaseLineItem(index, 'vatCode', code);
-                  updatePurchaseLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
-                }}
-                direction="input"
-                triggerClassName="h-10 bg-white dark:bg-white/5"
-              />
-            </div>
-            {/* Amount (read-only) */}
-            <div className="w-24 space-y-1">
-              <Label className="text-xs text-gray-500 dark:text-gray-400">{t('amount')}</Label>
-              <div className={`h-10 px-3 flex items-center justify-end text-sm font-medium bg-gray-100 dark:bg-gray-700 rounded-md ${item.unitPrice < 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'}`}>
-                {tc(item.quantity * item.unitPrice)}
-              </div>
-            </div>
-            {/* Delete */}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => removePurchaseLineItem(index)}
-              disabled={purchaseLines.length === 1}
-              className="text-gray-400 hover:text-red-500 disabled:opacity-30"
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-      ))}
+              <td className="px-2 py-2 align-middle">
+                <Input
+                  type="number"
+                  step="0.01"
+                  value={item.unitPrice || ''}
+                  onChange={(e) => {
+                    const parsed = parseFloat(e.target.value);
+                    updatePurchaseLineItem(index, 'unitPrice', isNaN(parsed) ? 0 : parsed);
+                  }}
+                  className={`h-10 w-full text-right bg-white dark:bg-white/5 tabular-nums ${item.unitPrice < 0 ? 'text-red-600 dark:text-red-400 font-medium' : ''}`}
+                />
+              </td>
+              {/* VAT % */}
+              <td className="px-2 py-2 align-middle">
+                <VATCodeSelect
+                  value={item.vatCode}
+                  onValueChange={(code) => {
+                    updatePurchaseLineItem(index, 'vatCode', code);
+                    updatePurchaseLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
+                  }}
+                  direction="input"
+                  triggerClassName="h-10 w-full bg-white dark:bg-white/5"
+                />
+              </td>
+              {/* Amount (read-only) */}
+              <td className="px-2 py-2 align-middle">
+                <div className={`h-10 px-3 flex items-center justify-end text-sm font-medium tabular-nums rounded-md bg-gray-100 dark:bg-gray-700 whitespace-nowrap overflow-hidden ${item.unitPrice < 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'}`}>
+                  {tc(item.quantity * item.unitPrice)}
+                </div>
+              </td>
+              {/* Delete */}
+              <td className="px-2 py-2 align-middle text-center">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => removePurchaseLineItem(index)}
+                  disabled={purchaseLines.length === 1}
+                  className="h-9 w-9 p-0 mx-auto text-gray-400 hover:text-red-500 disabled:opacity-30"
+                  title={isDa ? 'Slet linje' : 'Delete line'}
+                  aria-label={isDa ? 'Slet linje' : 'Delete line'}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
 
       {/* Totals */}
       <div className="flex justify-end">
