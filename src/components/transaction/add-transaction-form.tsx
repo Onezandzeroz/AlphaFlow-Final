@@ -196,6 +196,8 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   const [exchangeRate, setExchangeRate] = useState('');
   const [includesVAT, setIncludesVAT] = useState(true);
   const [description, setDescription] = useState('');
+  // Leverandørens fakturanummer (valgfrit) — vises i købslisten som "Ref." nr.
+  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState('');
 
   const [vatPercent, setVatPercent] = useState('25');
   const [vatCode, setVatCode] = useState('K25');
@@ -1407,6 +1409,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           currency: (receiptCardHasData || useLinesOnly) && currency !== 'DKK' ? currency : undefined,
           exchangeRate: (receiptCardHasData || useLinesOnly) && currency !== 'DKK' && exchangeRate ? Math.round(parseFloat(exchangeRate) * 10000) / 10000 : undefined,
           description: txDescription,
+          supplierInvoiceNumber: supplierInvoiceNumber.trim() || undefined,
           vatPercent: txVatPercent,
           receiptImage: receiptImagePath,
           accountId: txAccountId,
@@ -2061,6 +2064,23 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         disabled={isLoading}
         className="bg-gray-50 dark:bg-white/5 text-sm"
       />
+      {/* Leverandørens fakturanummer (valgfrit) — vises i købslisten som "Ref." nr.
+          og bruges til at matche/krydstjekke mod leverandørens originale bilag. */}
+      <div className="space-y-1.5 mt-2">
+        <Label className="dark:text-gray-300 text-sm font-medium flex items-center gap-1">
+          {isDa ? 'Leverandørens fakturanr.' : 'Supplier invoice no.'}
+          <span className="text-gray-400 dark:text-gray-500 text-xs font-normal">({isDa ? 'valgfrit' : 'optional'})</span>
+        </Label>
+        <Input
+          type="text"
+          value={supplierInvoiceNumber}
+          onChange={(e) => setSupplierInvoiceNumber(e.target.value)}
+          placeholder={isDa ? 'f.eks. F-2026-001' : 'e.g. INV-2026-001'}
+          maxLength={50}
+          disabled={isLoading}
+          className="bg-gray-50 dark:bg-white/5 text-sm"
+        />
+      </div>
     </div>
   );
 

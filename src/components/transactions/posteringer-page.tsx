@@ -33,6 +33,7 @@ interface PurchaseTransaction {
   amount: number | string;
   amountDKK?: number | string | null;
   vatPercent?: number | string | null;
+  supplierInvoiceNumber?: string | null;
   currency?: string | null;
   description: string;
   documentType?: string | null;
@@ -69,7 +70,7 @@ function manualPurchaseToUnified(t: PurchaseTransaction): ReceivedInvoice {
   const gross = net * (1 + (isNaN(vatPct) ? 0 : vatPct) / 100);
   return {
     id: `manual-${t.id}`,
-    invoiceNumber: '',
+    invoiceNumber: t.supplierInvoiceNumber || '',
     supplierName: t.description,
     supplierCvr: null,
     issueDate: t.date,

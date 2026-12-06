@@ -368,7 +368,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                 <TableRow className="bg-gray-50 dark:bg-gray-700/50">
                   <TableHead className="w-[50px]"></TableHead>
                   <TableHead>{isDa ? 'Leverandør' : 'Supplier'}</TableHead>
-                  <TableHead>{isDa ? 'Faktura nr.' : 'Invoice no.'}</TableHead>
+                  <TableHead>{isDa ? 'Nr.' : 'No.'}</TableHead>
                   <TableHead>{isDa ? 'Dato' : 'Date'}</TableHead>
                   <TableHead className="text-right">{isDa ? 'Beløb' : 'Amount'}</TableHead>
                   <TableHead>{isDa ? 'Kilde' : 'Source'}</TableHead>
@@ -428,7 +428,18 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         </span>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        {ri.invoiceNumber || <span className="text-gray-400 dark:text-gray-500">—</span>}
+                        {ri.invoiceNumber ? (
+                          <span className="font-mono text-xs inline-flex items-center gap-1.5">
+                            {isManual && (
+                              <span className="text-[9px] px-1 py-0.5 rounded bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400">
+                                {isDa ? 'Ref.' : 'Ref.'}
+                              </span>
+                            )}
+                            {ri.invoiceNumber}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400 dark:text-gray-500">—</span>
+                        )}
                       </TableCell>
                       <TableCell className="text-sm">{td(new Date(ri.issueDate))}</TableCell>
                       <TableCell className={cn(

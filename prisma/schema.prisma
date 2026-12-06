@@ -587,6 +587,9 @@ model Transaction {
   exchangeRate          Decimal?        @db.Decimal(12, 6)
   amountDKK             Decimal?        @db.Decimal(18, 2)
   description           String
+  // Leverandørens fakturanummer — indtastes af brugeren ved manuelt oprettet køb,
+  // eller auto-detekteres af OCR. Vises i købslisten som "Ref." nr.
+  supplierInvoiceNumber String?
   vatPercent            Decimal         @default(25.0) @db.Decimal(5, 2)
   receiptImage          String?
   invoiceId             String?

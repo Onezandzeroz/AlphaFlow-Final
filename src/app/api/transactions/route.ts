@@ -201,7 +201,7 @@ export const POST = withGuard({
 }, async (request, ctx) => {
   try {
     const body = await request.json();
-    const { type, date, amount, description, vatPercent, receiptImage, accountId, projectId, lineItems, documentType, originalTransactionId, currency, exchangeRate, vatCode: bodyVatCode, offsetAccountId } = body;
+    const { type, date, amount, description, supplierInvoiceNumber, vatPercent, receiptImage, accountId, projectId, lineItems, documentType, originalTransactionId, currency, exchangeRate, vatCode: bodyVatCode, offsetAccountId } = body;
 
     // Purchase credit notes: a supplier credit note received by the tenant.
     // Marked via documentType='PURCHASE_CREDIT_NOTE' on a PURCHASE row. The
@@ -412,6 +412,7 @@ export const POST = withGuard({
               ? Math.round(parsedAmount * Number(exchangeRate) * 100) / 100
               : parsedAmount,
             description,
+            supplierInvoiceNumber: supplierInvoiceNumber || null,
             vatPercent: vatPercent ?? 25.0,
             receiptImage,
             accountId: accountId || null,
