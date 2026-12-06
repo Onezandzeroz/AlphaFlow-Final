@@ -58,6 +58,7 @@ import {
   Clock,
   Eye,
   FileJson,
+  FileText,
   Monitor,
   Globe,
   ArrowRight,
@@ -1341,6 +1342,24 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                       {isDanish ? 'Identifikatorer' : 'Identifiers'}
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {/* Bilagsnr./Transaktionsnr. — fremhævet som det primære identificerende felt */}
+                      {(() => {
+                        const voucherNo = detailLog.changes?.voucherNumber?.new
+                          ?? detailLog.changes?.voucherNumber
+                          ?? null;
+                        if (!voucherNo) return null;
+                        return (
+                          <div className="flex items-center gap-2.5 sm:col-span-2 bg-[#0d9488]/5 dark:bg-[#0d9488]/10 border border-[#0d9488]/20 dark:border-[#0d9488]/30 rounded-lg px-3 py-2">
+                            <FileText className="h-4 w-4 text-[#0d9488] dark:text-[#2dd4bf] shrink-0" />
+                            <span className="text-xs text-gray-500 dark:text-gray-400 min-w-[100px]">
+                              {isDanish ? 'Bilagsnr. / Transaktionsnr.' : 'Voucher / Transaction no.'}
+                            </span>
+                            <span className="text-base font-bold text-[#0d9488] dark:text-[#2dd4bf] tabular-nums">
+                              {String(voucherNo)}
+                            </span>
+                          </div>
+                        );
+                      })()}
                       <div className="flex items-center gap-2.5">
                         <span className="text-xs text-gray-400 dark:text-gray-500 min-w-[65px]">
                           {isDanish ? 'Log-ID' : 'Log ID'}
