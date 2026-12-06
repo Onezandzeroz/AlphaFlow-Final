@@ -1,12 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLanguageStore } from '@/lib/language-store';
 import { useTranslation } from '@/lib/use-translation';
 import { cn } from '@/lib/utils';
+import { toast } from '@/lib/hermes-toast';
+import { StatsCard } from '@/components/shared/stats-card';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
   Dialog,
   DialogContent,
@@ -19,6 +22,12 @@ import {
   CollapsibleContent,
 } from '@/components/ui/collapsible';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Table,
   TableBody,
   TableCell,
@@ -26,7 +35,26 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Inbox, FileMinus, CheckCircle, ArrowDownCircle, ArrowUpCircle, ChevronDown, Code2, FileCode2 } from 'lucide-react';
+import {
+  Inbox,
+  FileMinus,
+  CheckCircle,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  ChevronDown,
+  Code2,
+  FileCode2,
+  Eye,
+  Download,
+  MoreVertical,
+  Search,
+  BookOpen,
+  Wallet,
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  X,
+} from 'lucide-react';
 
 export interface ReceivedInvoice {
   id: string;
@@ -68,13 +96,32 @@ interface PostedEInvoicesListProps {
   invoices: ReceivedInvoice[];
 }
 
+/** Signed amount helper — credit notes (reversals) are negative so the
+ *  summary stats net out against purchases, matching the table display. */
+function signedAmountOf(ri: ReceivedInvoice): number {
+  const amount = Number(ri.payableAmount) || 0;
+  const isCreditNote = ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
+  return isCreditNote ? -amount : amount;
+}
+
+/** Trigger a browser download for an in-memory blob (mirrors the sales
+ *  list's downloadFile helper). */
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /**
  * Table view for the UNIFIED purchase invoice list: posted received
  * e-invoices (Sproom) + manually created purchases (Transaction rows mapped
- * to the ReceivedInvoice shape by PosteringerPage). This is a "dumb"
- * component — it receives pre-filtered data from the parent and renders the
- * table + mobile cards. Stats cards + tab counts live in the parent
- * (PosteringerPage) so they match the Salg & Faktura layout.
+ * to the ReceivedInvoice shape by PosteringerPage). The parent owns the
+ * fetch; this component renders summary stat cards + search + status filter
+ * chips + the table/mobile cards with per-row actions (view / download /
+ * more menu), matching the Salg & Faktura list look and feel.
  *
  * Green/red money-flow convention (both sources):
  *   - Købsfaktura (purchase):     red (money out)
@@ -88,10 +135,111 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
   // State for the XML dialog — when set, shows a modal with Raw XML + Response XML
   const [xmlDialogInvoice, setXmlDialogInvoice] = useState<ReceivedInvoice | null>(null);
 
+  // Search + status filter (same pattern as the sales invoice list)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'posted' | 'settled' | 'unpaid'>('all');
+
+  // Row currently downloading (receipt image / XML) — shows a spinner like the sales list
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
   // Sort by issue date descending
-  const sorted = [...invoices].sort(
-    (a, b) => new Date(b.issueDate).getTime() - new Date(a.issueDate).getTime()
+  const sorted = useMemo(
+    () => [...invoices].sort(
+      (a, b) => new Date(b.issueDate).getTime() - new Date(a.issueDate).getTime()
+    ),
+    [invoices]
   );
+
+  // Summary stats for the cards above the table (signed amounts, all rows)
+  const stats = useMemo(() => {
+    const total = sorted.reduce((sum, ri) => sum + signedAmountOf(ri), 0);
+    const unpaid = sorted
+      .filter((ri) => ri.status !== 'SETTLED')
+      .reduce((sum, ri) => sum + signedAmountOf(ri), 0);
+    const settled = sorted
+      .filter((ri) => ri.status === 'SETTLED')
+      .reduce((sum, ri) => sum + signedAmountOf(ri), 0);
+    return { total, unpaid, settled };
+  }, [sorted]);
+
+  // Filter chip counts (from the full list, not the search-filtered one)
+  const counts = useMemo(
+    () => ({
+      all: sorted.length,
+      posted: sorted.filter((ri) => ri.status === 'POSTED').length,
+      settled: sorted.filter((ri) => ri.status === 'SETTLED').length,
+      unpaid: sorted.filter((ri) => ri.status !== 'SETTLED').length,
+    }),
+    [sorted]
+  );
+
+  // Apply search (supplier name or invoice number, case-insensitive) + status filter
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sorted.filter((ri) => {
+      if (statusFilter === 'posted' && ri.status !== 'POSTED') return false;
+      if (statusFilter === 'settled' && ri.status !== 'SETTLED') return false;
+      if (statusFilter === 'unpaid' && ri.status === 'SETTLED') return false;
+      if (q) {
+        const haystack = `${ri.supplierName ?? ''} ${ri.invoiceNumber ?? ''}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [sorted, searchQuery, statusFilter]);
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+  };
+
+  // ── Row actions (mirrors the sales invoice list) ──
+
+  // Jump to the journal — deep-link with ?highlight={journalEntryId} when known
+  const handleViewJournalEntry = (ri: ReceivedInvoice) => {
+    window.location.href = ri.journalEntryId
+      ? `/journal?highlight=${encodeURIComponent(ri.journalEntryId)}`
+      : '/journal';
+  };
+
+  // View details: e-invoices open the XML dialog (existing behavior);
+  // manual purchases link to the journal entry behind the posting.
+  const handleView = (ri: ReceivedInvoice) => {
+    if (ri.source === 'manual') {
+      handleViewJournalEntry(ri);
+    } else if (ri.rawXml || ri.responseXml) {
+      setXmlDialogInvoice(ri);
+    }
+  };
+
+  // Download: manual rows download the attached receipt image;
+  // e-invoices download the raw XML (fallback: response XML).
+  const handleDownload = async (ri: ReceivedInvoice) => {
+    const isManual = ri.source === 'manual';
+    try {
+      setDownloadingId(ri.id);
+      if (isManual) {
+        if (!ri.receiptImage) return;
+        const res = await fetch(`/api/receipts/${ri.receiptImage}`);
+        if (!res.ok) throw new Error(`Receipt fetch failed: ${res.status}`);
+        const blob = await res.blob();
+        const filename = ri.receiptImage.split('/').pop() || 'kvittering';
+        triggerBlobDownload(blob, filename);
+        toast.info(isDa ? 'Kvittering downloadet' : 'Receipt downloaded', { description: filename });
+      } else {
+        const xml = ri.rawXml || ri.responseXml;
+        if (!xml) return;
+        const filename = `${ri.invoiceNumber || ri.id}.xml`;
+        triggerBlobDownload(new Blob([xml], { type: 'application/xml' }), filename);
+        toast.info(isDa ? 'XML downloadet' : 'XML downloaded', { description: filename });
+      }
+    } catch (error) {
+      console.error('Download failed:', error);
+      toast.error(isDa ? 'Kunne ikke downloade filen' : 'Failed to download file');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   if (sorted.length === 0) {
     return (
@@ -115,10 +263,104 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
     );
   }
 
+  const filterChips: Array<{
+    value: 'all' | 'posted' | 'settled' | 'unpaid';
+    label: string;
+    count: number;
+  }> = [
+    { value: 'all', label: isDa ? 'Alle' : 'All', count: counts.all },
+    { value: 'posted', label: isDa ? 'Bogført' : 'Posted', count: counts.posted },
+    { value: 'settled', label: isDa ? 'Betalt' : 'Paid', count: counts.settled },
+    { value: 'unpaid', label: isDa ? 'Ubetalt' : 'Unpaid', count: counts.unpaid },
+  ];
+
   return (
-    <div className="p-3 lg:p-6">
+    <div className="p-3 lg:p-6 space-y-4">
+      {/* ── Summary stat cards (matches the sales list style) ── */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatsCard
+          icon={Wallet}
+          label={isDa ? 'Total' : 'Total'}
+          value={stats.total}
+          variant="primary"
+          badge={isDa ? 'inkl. moms' : 'incl. VAT'}
+          formatAsCurrency
+        />
+        <StatsCard
+          icon={AlertTriangle}
+          label={isDa ? 'Ubetalt' : 'Unpaid'}
+          value={stats.unpaid}
+          variant="amber"
+          formatAsCurrency
+        />
+        <StatsCard
+          icon={CheckCircle2}
+          label={isDa ? 'Betalt / afstemt' : 'Paid / settled'}
+          value={stats.settled}
+          variant="green"
+          formatAsCurrency
+        />
+      </div>
+
+      {/* ── Search + status filter chips ── */}
+      <div className="flex flex-col sm:flex-row gap-2 items-center">
+        <div className="relative flex-1 min-w-[140px]">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+          <Input
+            placeholder={isDa ? 'Søg leverandør eller fakturanummer...' : 'Search supplier or invoice no...'}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="pl-9"
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {filterChips.map((chip) => (
+            <button
+              key={chip.value}
+              type="button"
+              onClick={() => setStatusFilter(chip.value)}
+              className={`
+                inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-200 cursor-pointer
+                ${statusFilter === chip.value
+                  ? 'bg-[#0d9488] text-white shadow-sm shadow-[#0d9488]/25'
+                  : 'bg-gray-100 text-gray-600 hover:bg-teal-50 hover:text-[#0d9488] dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-[#1a2e2b] dark:hover:text-[#5eead4]'
+                }
+              `}
+            >
+              {chip.label}
+              <span className={`
+                inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold
+                ${statusFilter === chip.value
+                  ? 'bg-white/20 text-white'
+                  : 'bg-gray-200 text-gray-500 dark:bg-gray-700 dark:text-gray-500'
+                }
+              `}>
+                {chip.count}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
       <Card className="stat-card border-0 shadow-lg">
         <CardContent className="p-0">
+          {filtered.length === 0 ? (
+            /* No matches for the current search/filter */
+            <div className="flex flex-col items-center justify-center py-16 gap-3">
+              <Search className="h-10 w-10 text-gray-300 dark:text-gray-600" />
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                {isDa ? 'Ingen købsdokumenter matcher' : 'No purchase documents match'}
+              </p>
+              <p className="text-xs text-gray-400 dark:text-gray-500">
+                {isDa ? 'Prøv en anden søgning eller status' : 'Try a different search or status'}
+              </p>
+              <Button variant="outline" size="sm" className="gap-2 text-[#0d9488]" onClick={clearFilters}>
+                <X className="h-4 w-4" />
+                {isDa ? 'Ryd filtre' : 'Clear filters'}
+              </Button>
+            </div>
+          ) : (
+            <>
           {/* Desktop table */}
           <div className="hidden lg:block">
             <Table>
@@ -129,19 +371,30 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                   <TableHead>{isDa ? 'Faktura nr.' : 'Invoice no.'}</TableHead>
                   <TableHead>{isDa ? 'Dato' : 'Date'}</TableHead>
                   <TableHead className="text-right">{isDa ? 'Beløb' : 'Amount'}</TableHead>
-                  <TableHead>{isDa ? 'Format' : 'Format'}</TableHead>
+                  <TableHead>{isDa ? 'Kilde' : 'Source'}</TableHead>
                   <TableHead>{isDa ? 'Status' : 'Status'}</TableHead>
-                  <TableHead className="w-[80px] text-right">{isDa ? 'XML' : 'XML'}</TableHead>
+                  <TableHead className="w-[130px] text-right">{isDa ? 'Handlinger' : 'Actions'}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sorted.map((ri) => {
+                {filtered.map((ri) => {
                   const isCreditNote =
                     ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
                   const isManual = ri.source === 'manual';
-                  const amount = Number(ri.payableAmount) || 0;
-                  const signedAmount = isCreditNote ? -amount : amount;
+                  const signedAmount = signedAmountOf(ri);
                   const hasAnyXml = ri.rawXml || ri.responseXml;
+                  const eyeTitle = isManual
+                    ? (isDa ? 'Se journalpostering' : 'View journal entry')
+                    : hasAnyXml
+                      ? (isDa ? 'Vis detaljer' : 'View details')
+                      : (isDa ? 'Ingen XML tilgængelig' : 'No XML available');
+                  const downloadTitle = isManual
+                    ? (ri.receiptImage
+                        ? (isDa ? 'Download kvittering' : 'Download receipt')
+                        : (isDa ? 'Ingen kvittering' : 'No receipt'))
+                    : (hasAnyXml
+                        ? (isDa ? 'Download XML' : 'Download XML')
+                        : (isDa ? 'Ingen XML tilgængelig' : 'No XML available'));
                   return (
                     <TableRow key={ri.id} className="border-b border-gray-50/50 table-row-teal-hover">
                       <TableCell>
@@ -211,19 +464,63 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2 text-xs gap-1"
-                          disabled={!hasAnyXml}
-                          onClick={() => setXmlDialogInvoice(ri)}
-                          title={hasAnyXml
-                            ? (isDa ? 'Vis XML' : 'View XML')
-                            : (isDa ? 'Ingen XML tilgængelig' : 'No XML available')}
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          XML
-                        </Button>
+                        <div className="flex items-center justify-end gap-1">
+                          {/* View: XML dialog (e-invoices) / journal (manual) */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                            onClick={() => handleView(ri)}
+                            disabled={!isManual && !hasAnyXml}
+                            title={eyeTitle}
+                            aria-label={eyeTitle}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                          {/* Download: receipt image (manual) / XML (e-invoice) */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                            onClick={() => handleDownload(ri)}
+                            disabled={downloadingId === ri.id || (isManual ? !ri.receiptImage : !hasAnyXml)}
+                            title={downloadTitle}
+                            aria-label={downloadTitle}
+                          >
+                            {downloadingId === ri.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
+                          </Button>
+                          {/* More actions */}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                                title={isDa ? 'Flere handlinger' : 'More actions'}
+                                aria-label={isDa ? 'Flere handlinger' : 'More actions'}
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-48">
+                              <DropdownMenuItem onClick={() => handleViewJournalEntry(ri)}>
+                                <BookOpen className="h-4 w-4 mr-2" />
+                                {isDa ? 'Se journalpostering' : 'View journal entry'}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => setXmlDialogInvoice(ri)}
+                                disabled={isManual || !hasAnyXml}
+                              >
+                                <Code2 className="h-4 w-4 mr-2" />
+                                {isDa ? 'Vis XML' : 'View XML'}
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -234,13 +531,24 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
 
           {/* Mobile cards */}
           <div className="lg:hidden p-3 space-y-3">
-            {sorted.map((ri) => {
+            {filtered.map((ri) => {
               const isCreditNote =
                 ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
               const isManual = ri.source === 'manual';
-              const amount = Number(ri.payableAmount) || 0;
-              const signedAmount = isCreditNote ? -amount : amount;
+              const signedAmount = signedAmountOf(ri);
               const hasAnyXml = ri.rawXml || ri.responseXml;
+              const eyeTitle = isManual
+                ? (isDa ? 'Se journalpostering' : 'View journal entry')
+                : hasAnyXml
+                  ? (isDa ? 'Vis detaljer' : 'View details')
+                  : (isDa ? 'Ingen XML tilgængelig' : 'No XML available');
+              const downloadTitle = isManual
+                ? (ri.receiptImage
+                    ? (isDa ? 'Download kvittering' : 'Download receipt')
+                    : (isDa ? 'Ingen kvittering' : 'No receipt'))
+                : (hasAnyXml
+                    ? (isDa ? 'Download XML' : 'Download XML')
+                    : (isDa ? 'Ingen XML tilgængelig' : 'No XML available'));
               return (
                 <div
                   key={ri.id}
@@ -304,23 +612,69 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </p>
                     </div>
                   </div>
-                  {hasAnyXml && (
-                    <div className="mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-xs gap-1 w-full"
-                        onClick={() => setXmlDialogInvoice(ri)}
-                      >
-                        <Code2 className="h-3.5 w-3.5" />
-                        {isDa ? 'Vis XML' : 'View XML'}
-                      </Button>
+                  {/* Row actions (mirrors the desktop table) */}
+                  <div className="mt-3 pt-3 border-t border-gray-100 dark:border-white/5 flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                      onClick={() => handleView(ri)}
+                      disabled={!isManual && !hasAnyXml}
+                      title={eyeTitle}
+                      aria-label={eyeTitle}
+                    >
+                      <Eye className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                      onClick={() => handleDownload(ri)}
+                      disabled={downloadingId === ri.id || (isManual ? !ri.receiptImage : !hasAnyXml)}
+                      title={downloadTitle}
+                      aria-label={downloadTitle}
+                    >
+                      {downloadingId === ri.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                    </Button>
+                    <div className="ml-auto">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
+                            title={isDa ? 'Flere handlinger' : 'More actions'}
+                            aria-label={isDa ? 'Flere handlinger' : 'More actions'}
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-48">
+                          <DropdownMenuItem onClick={() => handleViewJournalEntry(ri)}>
+                            <BookOpen className="h-4 w-4 mr-2" />
+                            {isDa ? 'Se journalpostering' : 'View journal entry'}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => setXmlDialogInvoice(ri)}
+                            disabled={isManual || !hasAnyXml}
+                          >
+                            <Code2 className="h-4 w-4 mr-2" />
+                            {isDa ? 'Vis XML' : 'View XML'}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}
           </div>
+            </>
+          )}
         </CardContent>
       </Card>
 
