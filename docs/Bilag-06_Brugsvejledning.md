@@ -660,26 +660,30 @@ Under **Køb & Kvittering** (`/transactions`) opretter du indkøb, udgifter og k
 **Oprettelse af køb/postering:**
 
 1. Klik på **Tilføj køb** (eller brug MobileFab → "Opret postering").
-2. Udfyld:
+2. Udfyld. Formularen findes i to varianter:
+
+   - **Desktop (fuld side):** Beløb, konto og moms indtastes udelukkende på **købslinjerne** — hver linje bogføres på sin egen konto med sin egen momskode (et simpelt køb er bare én linje). Kortet **Bilagsoplysninger** holder felterne, der gælder for hele bilaget: bilagsdato, beskrivelse, valuta/kurs, Betalt fra og projekt.
+   - **Mobil (dialog):** Kompakt formular med beløb, **Konto** (udgiftskonto) og **Betalt fra** (betalingskonto).
 
    | Felt | Beskrivelse |
    |------|-------------|
-   | Dato | Transaktionsdato |
-   | Beskrivelse | Tekstlig beskrivelse af købet |
-   | Udgifskonto | Vælg konto (grupperet: Vareforbrug 6000–6999, Personale 7000–7999, Drift 8000–8999, Finansielle 9000–9400, Skat 9500) |
-   | Valuta | DKK, EUR, USD, GBP, SEK eller NOK (valutakurs-konvertering til DKK sker server-side) |
-   | Moms% | Vælg momssats |
-   | Kvitteringsvedhæftning | Upload fil eller brug kamera |
-   | Linje-items | Description, antal, enhedspris, moms%, konto pr. linje |
+   | Bilagsdato | Bogføringsdato for bilaget |
+   | Beskrivelse | Tekstlig beskrivelse — bruges som bilagstitel, hvis linjerne ikke har egne |
+   | Købslinjer | Pr. linje: konto (6xxx–9xxx, grupperet: Vareforbrug, Personale, Drift, Finansielle, Skat), beskrivelse, antal, enhedspris (kan være negativ for rabatlinjer) og momskode (K-koder, grupperet per Standardkontoplan 2026) |
+   | Betalt fra | Betalingskonto: bank/kasse (kontogrupperne BANK/CASH) eller leverandørgæld (kontogruppen PAYABLES) — dropdown viser "Bank & kasse" og "Ikke betalt endnu (leverandørgæld)" |
+   | Valuta | DKK, EUR, USD, GBP, SEK eller NOK — kurs hentes automatisk fra ECB og kan overskrives manuelt; alle linjer konverteres til DKK server-side |
+   | Kvitteringsvedhæftning | Upload fil eller brug kamera (+ OCR) |
    | Projekt | Tilknyt et projekt (valgfrit) |
-   | Tilbagevendende | Aktivér for at gentage posteringen |
+   | Tilbagevendende | Aktivér for at gentage posteringen — oprettes med første linjes konto/momskode og bogføres senere via bankkonto 1100 |
 
-3. Systemet beregner automatisk sub-total, moms og total.
-4. Klik på **Gem**.
+3. Systemet beregner automatisk sub-total, moms og total på linjerne.
+4. Gennemgå **Bogføringsoverblikket** (desktop) og klik på **Bogfør indkøb**.
+
+**Bogføringsoverblik:** Under købslinjerne (desktop) vises de præcise debit/kredit-linjer, bilaget vil producere — udgiftslinjer pr. konto, momslinjer (5410 Indgående moms 25% / 5420 Indgående moms 12%), evt. udgående moms ved omvendt betalingspligt (4510) og modposteringen på den valgte "Betalt fra"-konto. Mærket **Balanceret** bekræfter, at sum(debet) = sum(kredit), før posteringen kan bogføres.
 
 **AI-kategorisering:** Når du indtaster en beskrivelse, kan et **CategorizationBadge** (✨-ikon) foreslå en konto baseret på danske nøgleord via `/api/ai-categorize`. Klik på badget for at anvende forslaget.
 
-> **Bemærkning om valuta:** Multi-currency er delvist understøttet — du kan vælge valuta pr. transaktion, men der er ingen UI til manuel indtastning af valutakurs. Konvertering sker automatisk server-side.
+> **Bemærkning om valuta:** Multi-currency understøttes — valuta vælges pr. bilag, kursen hentes automatisk (ECB-reference) og kan overskrives manuelt i kursfeltet. Konvertering til DKK sker server-side pr. linje.
 
 ### 5.6 Transaktionstyper
 

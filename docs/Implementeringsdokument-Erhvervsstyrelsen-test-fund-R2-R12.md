@@ -355,3 +355,28 @@ Efter grundig re-verifikation af alle R2-R12 rettelser mod Erhvervsstyrelsens ko
 | R12 | CSV + iXBRL | PARTIAL | ✅ PASS (header-filter + schemaRef + CVR) |
 
 Alle 11 fund er nu fuldt adresseret og verificeret.
+
+---
+
+## Opfølgning (v2.1) — R8: "Betalt fra" + købslinjer som eneste konteringsvej
+
+**Anledning:** Genanmeldelse af R8 efter v2.0. "Modkonto"-dropdownen (v2.0) klassificerede betalingskonti efter nummerintervaller (bank 1000-1999, kreditor 5000-5999) — det passede ikke til kontoplanen: Leverandørgæld ligger på 2000 i standardkontoplanen, så kreditorgroupen var altid tom, og 2000 blev afvist af backendens tilsvarende intervalvalidering. Samtidig tilbød bank-filteret alle aktiver på 1xxx (tilgodehavender, varelager, anlægsaktiver) som betalingskonto. Og i kortet "Købsnota & kvittering" stod to kontovalgere ("Fra konto" + "Modkonto"), som testeren forvekslede — og felter i det kort blev stadig forkastet uden advarsel, når købslinjer havde data.
+
+**Rettelse (desktop = "cards"-layout):**
+
+1. **Købslinjer er eneste konteringsvej:** Beløb, konto og moms indtastes kun på linjerne. Kortet hedder nu "Bilagsoplysninger" og holder kun bilagsdato, beskrivelse, valuta/kurs, Betalt fra og projekt. Beløbsfeltet og header-moms% er fjernet (moms er pr. linje).
+2. **"Modkonto" → "Betalt fra":** Klassificering efter kontogruppe i stedet for nummerintervaller — BANK/CASH (bank & kasse) og PAYABLES ("Ikke betalt endnu (leverandørgæld)"). Matchar backendens nye validering, så ubetalte købsbilag nu kan bogføres på Leverandørgæld (2000).
+3. **Backend-validering** (`src/app/api/transactions/route.ts`): betalingskontoen skal være ASSET i gruppe BANK/CASH eller LIABILITY i gruppe PAYABLES. Gruppebaseret, så custom-kontoplaner og SAF-T-importerede planer også virker.
+4. **Bogføringsoverblik:** Under linjerne vises de debit/kredit-linjer bilaget vil producere (udgift + moms pr. linje, evt. omvendt betalingspligt, modpostering på "Betalt fra") med et Balanceret/Ubalanceret-mærke — før Gem. Direkte svar på testens spørgsmål "Hvordan sikrer I jer, at brugeren kan bogføre korrekt?"
+5. **Mobil (compact) uændret i struktur:** beløb + "Konto" + "Betalt fra" (navnene rettet; "Fra konto" hedder nu "Konto").
+6. **Valuta på linje-sti:** valuta + kurs sendes nu også med multi-linje-posteringer (konverteres til DKK pr. linje server-side). Tidligere var valuta kun med på enkeltlinje-stien.
+
+**Filer:**
+| Fil | Ændring |
+|---|---|
+| `src/components/transaction/add-transaction-form.tsx` | Lines-only desktop, "Bilagsoplysninger"-kort, "Betalt fra" med gruppebaseret filter + grupperne "Bank & kasse"/"Ikke betalt endnu", Bogføringsoverblik (debit/kredit + balance-mærke), bilagsdato flyttet til header-kortet, valuta/kurs på linje-stien, navne "Konto"/"Betalt fra" på mobil |
+| `src/app/api/transactions/route.ts` | Validering af betalingskonto ændret fra nummerintervaller (ASSET 1000-1999 / LIABILITY 5000-5999) til kontogrupper (ASSET+BANK/CASH / LIABILITY+PAYABLES) |
+| `docs/Bilag-06_Brugsvejledning.md` | Afsnit 5.5 opdateret: linjer som eneste konteringsvej, "Betalt fra", Bogføringsoverblik |
+
+**Bemærkninger:** Gentagende indkøb bogføres fortsat via bankkonto 1100 med første linjes konto/momskode (begrænsning i `recurring-entries`-API'et; der vises nu en info-tekst om det i formularen). Momskoder med delvist fradrag (K020/K110/K070) bogføres fortsat med fuld sats på indgående moms — den ikke-fradragsberettigede del kræver en virksomhedsspecifik fradragsprocent (ikke implementeret).
+

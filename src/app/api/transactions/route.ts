@@ -303,9 +303,10 @@ export const POST = withGuard({
 
     // ─── Pre-flight check for PURCHASE journal-entry prerequisites ──────
     // A purchase MUST produce a balanced journal entry. We need:
-    //   • An offset (Modkonto) account: either the user-selected bank/creditor
-    //     account (offsetAccountId) — fixes Erhvervsstyrelsen R8 where 1100 was
-    //     hardcoded — or, for backward-compat, the default Bank account (1100).
+    //   • A payment account ("Betalt fra"): either the user-selected bank/cash
+    //     or accounts-payable account (offsetAccountId) — fixes Erhvervsstyrelsen
+    //     R8 where 1100 was hardcoded — or, for backward-compat, the default
+    //     Bank account (1100).
     //   • Input VAT accounts (5410 for 25%, 5420 for 12%) when any line carries
     //     a VAT code with that rate.
     // We fail LOUDLY before creating anything so the user gets a clear error.
@@ -326,19 +327,17 @@ export const POST = withGuard({
             { status: 400 }
           );
         }
-        // Sanity check: the offset account must be either a bank/cash asset
-        // (1000-1999) or a creditor liability (5000-5999, excluding VAT
-        // accounts 5410/5420). Reject obviously wrong accounts (e.g. an
-        // expense account) so the journal entry stays semantically correct.
-        const num = parseInt(offsetAcc.number, 10);
-        const isBankCash = offsetAcc.type === 'ASSET' && num >= 1000 && num <= 1999;
-        const isCreditor = offsetAcc.type === 'LIABILITY' && num >= 5000 && num <= 5999
-          && offsetAcc.number !== '5410' && offsetAcc.number !== '5420'
-          && offsetAcc.number !== '4510' && offsetAcc.number !== '4520'
-          && offsetAcc.number !== '7100' && offsetAcc.number !== '7110';
+        // Sanity check: the payment account must be either a bank/cash asset
+        // (account group BANK or CASH) or supplier debt (LIABILITY in group
+        // PAYABLES). Group-based so custom charts and SAF-T-imported charts
+        // work too — the seeded Danish chart has Leverandørgæld on 2000,
+        // which the old number-range check (LIABILITY 5000-5999) wrongly
+        // rejected. Fixes Erhvervsstyrelsen R8 follow-up.
+        const isBankCash = offsetAcc.type === 'ASSET' && (offsetAcc.group === 'BANK' || offsetAcc.group === 'CASH');
+        const isCreditor = offsetAcc.type === 'LIABILITY' && offsetAcc.group === 'PAYABLES';
         if (!isBankCash && !isCreditor) {
           return NextResponse.json(
-            { error: 'Modkontoen skal være en bank-/kassekonto (1000-1999) eller en kreditorkonto (5000-5999). / The offset account must be a bank/cash account (1000-1999) or a creditor account (5000-5999).' },
+            { error: 'Betalingskontoen skal være en bank-/kassekonto eller leverandørgæld (kreditor). / The payment account must be a bank/cash account or accounts payable (creditor).' },
             { status: 400 }
           );
         }

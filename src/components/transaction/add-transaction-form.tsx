@@ -23,7 +23,6 @@ import {
   Package,
   Trash2,
   ScanSearch,
-  CalendarDays,
   Repeat,
   FileMinus,
   ChevronDown,
@@ -71,6 +70,9 @@ interface ExpenseAccount {
   number: string;
   name: string;
   nameEn: string | null;
+  /** AccountGroup from the API (e.g. 'BANK', 'CASH', 'PAYABLES') — used to
+   *  classify payment accounts instead of guessing from the number range. */
+  group?: string;
 }
 
 interface RecentDescription {
@@ -218,12 +220,13 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   const [receiptNaturalWidth, setReceiptNaturalWidth] = useState<number | null>(null);
   const [originalWasPdf, setOriginalWasPdf] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
-  // ── Offset account (Modkonto) ──
-  // The account the purchase is PAID FROM — bank (1000-1999) or a creditor
-  // account (5000-5999). Required so the books reflect reality: paid via
-  // bank 1100, bank 1200, cash 1000, or a supplier/creditor account.
-  // Fixes Erhvervsstyrelsen R8: the user could not choose the offset account
-  // (bank/creditor/cash) and 1100 was hardcoded in the backend.
+  // ── Payment account ("Betalt fra") ──
+  // The account the purchase is PAID FROM — bank/cash (asset groups BANK or
+  // CASH) or supplier debt (LIABILITY group PAYABLES). Required so the books
+  // reflect reality: paid via bank 1100, cash 1000, or not yet paid via
+  // Leverandørgæld 2000.
+  // Fixes Erhvervsstyrelsen R8: the user could not choose the payment account
+  // and 1100 was hardcoded in the backend.
   const [offsetAccountId, setOffsetAccountId] = useState<string>('');
   const [offsetAccountError, setOffsetAccountError] = useState('');
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -427,8 +430,9 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
   // ─── Data ───
   const [expenseAccounts, setExpenseAccounts] = useState<ExpenseAccount[]>([]);
-  // Offset (Modkonto) accounts: bank/cash (asset 1000-1999) + creditors
-  // (liability 5000-5999). Lets the user choose what the purchase is paid FROM.
+  // Payment ("Betalt fra") accounts: bank/cash (asset groups BANK/CASH) +
+  // supplier debt (liability group PAYABLES). Lets the user choose what the
+  // purchase is paid FROM — or that it stays unpaid.
   // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded in the backend.
   const [offsetAccounts, setOffsetAccounts] = useState<ExpenseAccount[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
@@ -469,10 +473,15 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch expense accounts (6000-9500) and offset accounts (bank 1000-1999,
-  // creditors 5000-5999) on mount. The offset accounts let the user choose
-  // what the purchase is paid FROM — fixes Erhvervsstyrelsen R8 where 1100
-  // was hardcoded in the backend and the user had no choice.
+  // Fetch expense accounts (6000-9500) and payment accounts ("Betalt fra")
+  // on mount. Payment accounts are classified by ACCOUNT GROUP, not number
+  // range, so custom charts and SAF-T-imported charts work too:
+  //   • Bank & kasse: ASSET accounts in group BANK or CASH
+  //   • Ikke betalt endnu: LIABILITY accounts in group PAYABLES
+  // (Leverandørgæld is 2000 in the seeded Danish chart — the old 5000-5999
+  // "creditor" filter never matched it, and the old 1000-1999 "bank" filter
+  // offered receivables/inventory as payment accounts. Erhvervsstyrelsen R8
+  // follow-up.)
   useEffect(() => {
     async function fetchAccounts() {
       setAccountsLoading(true);
@@ -494,21 +503,16 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           setExpenseAccounts(filtered);
         }
 
-        // ── Offset accounts (Modkonto) ──
-        // Bank/cash: asset accounts with number 1000-1999
-        // Creditors: liability accounts with number 5000-5999
-        // Skip input-VAT (5410/5420) and output-VAT (4510/4520/7100/7110)
-        // accounts — those are reserved for VAT lines and should never be
-        // used as the offset (payment) account for a purchase.
+        // ── Payment accounts ("Betalt fra") ──
+        // VAT accounts (5410/5420 INPUT_VAT, 4510/4520 OUTPUT_VAT) are
+        // different groups, so they can never appear here.
         const bankAccounts: ExpenseAccount[] = [];
-        const creditorAccounts: ExpenseAccount[] = [];
-        const vatAccountNumbers = new Set(['5410', '5420', '4510', '4520', '7100', '7110']);
+        const payableAccounts: ExpenseAccount[] = [];
 
         if (assetRes.ok) {
           const data = await assetRes.json();
           for (const acc of (data.accounts || []) as ExpenseAccount[]) {
-            const num = parseInt(acc.number, 10);
-            if (num >= 1000 && num <= 1999) {
+            if (acc.group === 'BANK' || acc.group === 'CASH') {
               bankAccounts.push(acc);
             }
           }
@@ -516,21 +520,22 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         if (liabilityRes.ok) {
           const data = await liabilityRes.json();
           for (const acc of (data.accounts || []) as ExpenseAccount[]) {
-            const num = parseInt(acc.number, 10);
-            if (num >= 5000 && num <= 5999 && !vatAccountNumbers.has(acc.number)) {
-              creditorAccounts.push(acc);
+            if (acc.group === 'PAYABLES') {
+              payableAccounts.push(acc);
             }
           }
         }
 
-        // Combine + sort by number; keep bank accounts first (lower numbers)
-        const allOffset = [...bankAccounts, ...creditorAccounts].sort(
+        // Combine + sort by number; bank/cash (1xxx) naturally sorts before
+        // payables (2xxx) so the payment accounts are listed first.
+        const allOffset = [...bankAccounts, ...payableAccounts].sort(
           (a, b) => parseInt(a.number, 10) - parseInt(b.number, 10)
         );
         setOffsetAccounts(allOffset);
 
-        // Default to 1100 (Bank) if it exists; otherwise the first bank
-        // account; otherwise leave empty so the user must pick one.
+        // Default to 1100 (Bank) if it exists; otherwise the first bank/cash
+        // account; otherwise leave empty so the user must pick one. Never
+        // default to supplier debt — a purchase is normally paid now.
         setOffsetAccountId((prev) => {
           if (prev) return prev; // respect restored draft
           const defaultBank = bankAccounts.find((a) => a.number === '1100');
@@ -595,38 +600,155 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
   const selectedAccount = expenseAccounts.find((a) => a.id === selectedAccountId);
 
-  // ── Offset account grouping ──
-  // Group the offset accounts into "Bank/kasse" (1000-1999) and "Kreditorer"
-  // (5000-5999) so the dropdown shows them under separate headers, mirroring
-  // the groupedAccounts pattern used for expense accounts.
+  // ── Payment account grouping ("Betalt fra") ──
+  // Group by account group so the dropdown explains what each account IS:
+  //   • "Bank & kasse" — money leaves the company now (BANK/CASH)
+  //   • "Ikke betalt endnu" — booked as supplier debt (PAYABLES)
   const groupedOffsetAccounts = useMemo(() => {
-    const bankAccounts = offsetAccounts.filter((acc) => {
-      const num = parseInt(acc.number, 10);
-      return num >= 1000 && num <= 1999;
-    });
-    const creditorAccounts = offsetAccounts.filter((acc) => {
-      const num = parseInt(acc.number, 10);
-      return num >= 5000 && num <= 5999;
-    });
+    const bankAccounts = offsetAccounts.filter(
+      (acc) => acc.group === 'BANK' || acc.group === 'CASH'
+    );
+    const payableAccounts = offsetAccounts.filter((acc) => acc.group === 'PAYABLES');
     const groups: Array<{ labelDa: string; labelEn: string; accounts: ExpenseAccount[] }> = [];
     if (bankAccounts.length > 0) {
       groups.push({ labelDa: 'Bank & kasse', labelEn: 'Bank & Cash', accounts: bankAccounts });
     }
-    if (creditorAccounts.length > 0) {
-      groups.push({ labelDa: 'Kreditorer', labelEn: 'Creditors', accounts: creditorAccounts });
+    if (payableAccounts.length > 0) {
+      groups.push({
+        labelDa: 'Ikke betalt endnu (leverandørgæld)',
+        labelEn: 'Not yet paid (accounts payable)',
+        accounts: payableAccounts,
+      });
     }
     return groups;
   }, [offsetAccounts]);
 
   const selectedOffsetAccount = offsetAccounts.find((a) => a.id === offsetAccountId);
 
+  // ─── Bogføringsoverblik (posting preview) ───
+  // Client-side mirror of the backend's "Solution B" posting model so the
+  // user can SEE the debit/credit lines the purchase will produce BEFORE
+  // saving. Directly answers Erhvervsstyrelsen R8: "Hvordan sikrer I jer,
+  // at brugeren kan bogføre korrekt?" — the voucher is transparent, and the
+  // totals must balance before the submit button does anything.
+  const postingPreview = useMemo(() => {
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const accById = new Map(expenseAccounts.map((a) => [a.id, a]));
+    const offsetAcc = offsetAccounts.find((a) => a.id === offsetAccountId);
+    if (!offsetAcc) return null;
+
+    interface PreviewLine {
+      accountNumber: string;
+      accountName: string;
+      description: string;
+      debit: number;
+      credit: number;
+    }
+    const lines: PreviewLine[] = [];
+    let totalDebit = 0;
+    let totalCredit = 0;
+    let totalGross = 0;
+    let hasLineData = false;
+    let missingAccount = false;
+
+    for (const item of purchaseLines) {
+      // Same hasData rule as submission: description OR non-zero price.
+      // A line without an account is still shown (as "Vælg konto") so the
+      // overview explains what is missing instead of disappearing.
+      if (!(item.description?.trim()) && item.unitPrice === 0) continue;
+      const acc = item.accountId ? accById.get(item.accountId) : undefined;
+      if (item.accountId && !acc) continue; // stale draft account id
+      hasLineData = true;
+      if (!acc) missingAccount = true;
+
+      const net = r2(item.quantity * item.unitPrice);
+      const rate = VAT_RATE_MAP[item.vatCode] ?? 0;
+      const vat = r2((net * rate) / 100);
+      const isReverseCharge = REVERSE_CHARGE_CODES.has(item.vatCode);
+      const isNegative = net < 0;
+      const absNet = Math.abs(net);
+      const desc = item.description?.trim() || (isDa ? 'Køb' : 'Purchase');
+
+      // Expense line — debit (normal) or credit (discount/credit line)
+      lines.push({
+        accountNumber: acc?.number ?? '—',
+        accountName: acc ? (isDa ? acc.name : (acc.nameEn || acc.name)) : (isDa ? 'Vælg konto' : 'Select account'),
+        description: desc,
+        debit: isNegative ? 0 : absNet,
+        credit: isNegative ? absNet : 0,
+      });
+      if (isNegative) totalCredit += absNet; else totalDebit += absNet;
+
+      if (Math.abs(vat) > 0.005) {
+        const absVat = Math.abs(vat);
+        // Input VAT line (mirrors the backend: 5410 for 25%, 5420 for 12%)
+        lines.push({
+          accountNumber: rate === 12 ? '5420' : '5410',
+          accountName: isDa ? (rate === 12 ? 'Indgående moms 12%' : 'Indgående moms 25%') : (rate === 12 ? 'Input VAT 12%' : 'Input VAT 25%'),
+          description: `${desc} – ${isDa ? 'moms' : 'VAT'} ${rate}%`,
+          debit: isNegative ? 0 : absVat,
+          credit: isNegative ? absVat : 0,
+        });
+        if (isNegative) totalCredit += absVat; else totalDebit += absVat;
+
+        // Reverse charge: self-assessed output VAT (omvendt betalingspligt)
+        if (isReverseCharge) {
+          lines.push({
+            accountNumber: '4510',
+            accountName: isDa ? 'Udgående moms (omvendt betalingspligt)' : 'Output VAT (reverse charge)',
+            description: `${desc} – ${rate}%`,
+            debit: isNegative ? absVat : 0,
+            credit: isNegative ? 0 : absVat,
+          });
+          if (isNegative) totalDebit += absVat; else totalCredit += absVat;
+        }
+      }
+
+      // Bank pays NET for reverse charge (the supplier added no VAT),
+      // GROSS otherwise — mirrors the backend's lineGross rule.
+      totalGross += isReverseCharge ? net : r2(net + vat);
+    }
+
+    if (!hasLineData) return null;
+
+    // Payment line on the chosen "Betalt fra" account
+    const absGross = Math.abs(r2(totalGross));
+    const grossNegative = totalGross < 0;
+    const isPayable = offsetAcc.group === 'PAYABLES';
+    lines.push({
+      accountNumber: offsetAcc.number,
+      accountName: isDa ? offsetAcc.name : (offsetAcc.nameEn || offsetAcc.name),
+      description: isPayable
+        ? (isDa ? `Ikke betalt — leverandørgæld` : 'Not yet paid — accounts payable')
+        : (isDa ? `Betalt fra ${offsetAcc.number} ${offsetAcc.name}` : `Paid from ${offsetAcc.number} ${offsetAcc.name}`),
+      debit: grossNegative ? absGross : 0,
+      credit: grossNegative ? 0 : absGross,
+    });
+    if (grossNegative) totalDebit += absGross; else totalCredit += absGross;
+
+    totalDebit = r2(totalDebit);
+    totalCredit = r2(totalCredit);
+    return {
+      lines,
+      totalDebit,
+      totalCredit,
+      // Unbalanced while a line still needs an account — mirrors the fact
+      // that the backend would reject the voucher in that state.
+      balanced: !missingAccount && Math.abs(totalDebit - totalCredit) < 0.01,
+    };
+  }, [purchaseLines, expenseAccounts, offsetAccounts, offsetAccountId, isDa]);
+
   // ─── Card data detection (for conditional account validation) ───
-  // Only treat the receipt card as "having data" when there's an actual amount.
-  // The description field is shared (always visible) and must NOT trigger the
-  // single-line path — otherwise multi-line purchases with a description get
-  // silently collapsed to one line (fixes Erhvervsstyrelsen R8: multi-line
-  // purchase booked on parent account instead of per-line accounts).
-  const receiptCardHasData = !!(amount && parseFloat(amount) > 0);
+  // Desktop (cards layout) is LINES-ONLY: purchase lines are the single
+  // entry path — the amount field no longer exists there, so the receipt
+  // card can never claim data and silently compete with the lines
+  // (fixes Erhvervsstyrelsen R8 follow-up: fields were silently discarded
+  // when both cards had data).
+  const useLinesOnly = layout === 'cards';
+  // Compact (mobile dialog) keeps the receipt-card single-line path. The
+  // description field is shared (always visible) and must NOT trigger the
+  // single-line path — only an actual amount does.
+  const receiptCardHasData = !useLinesOnly && !!(amount && parseFloat(amount) > 0);
   // A line is considered to "have data" if it has a description OR a non-zero
   // unitPrice (including negative — e.g. a discount line with unitPrice = -100).
   const purchaseLinesHasData = purchaseLines.some(line => !!(line.description?.trim()) || line.unitPrice !== 0);
@@ -1060,18 +1182,27 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     setAccountError('');
     setOffsetAccountError('');
 
-    // Validate the offset (Modkonto) account — required for double-entry
-    // bookkeeping. The offset account is what the purchase is PAID FROM
-    // (bank, cash, or creditor). Without it, the books would be wrong.
+    // Validate the payment ("Betalt fra") account — required for double-entry
+    // bookkeeping. It is what the purchase is PAID FROM (bank, cash) or how
+    // it stays UNPAID (supplier debt). Without it, the books would be wrong.
     // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded.
     if (!offsetAccountId) {
       setOffsetAccountError(isDa
-        ? 'Vælg en modkonto (bank eller kreditor) for at bogføre i dobbelt-posteringsregnskabet'
-        : 'Select an offset account (bank or creditor) for double-entry bookkeeping');
+        ? 'Vælg en betalingskonto (bank, kasse eller leverandørgæld) for at bogføre'
+        : 'Select a payment account (bank, cash, or accounts payable) to post');
       return;
     }
 
-    // Validate based on which cards have data
+    // Desktop (cards layout) is lines-only: purchase lines are the single
+    // entry path, so at least one line must have data.
+    if (useLinesOnly && !purchaseLinesHasData) {
+      setError(isDa
+        ? 'Tilføj mindst én købslinje med beløb eller beskrivelse'
+        : 'Add at least one purchase line with an amount or description');
+      return;
+    }
+
+    // Compact (mobile): validate based on which cards have data.
     // Only require selectedAccountId for the receipt-card single-line path.
     // When purchase lines have data, the multi-line path is used and each line
     // has its own account — no parent account needed (fixes Erhvervsstyrelsen R8).
@@ -1270,8 +1401,11 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           type: 'PURCHASE',
           date: txDate,
           amount: txAmount,
-          currency: receiptCardHasData && currency !== 'DKK' ? currency : undefined,
-          exchangeRate: receiptCardHasData && currency !== 'DKK' && exchangeRate ? Math.round(parseFloat(exchangeRate) * 10000) / 10000 : undefined,
+          // Currency applies voucher-wide: compact single-line path or the
+          // desktop lines path (the backend converts each line to DKK via
+          // the exchange rate before posting).
+          currency: (receiptCardHasData || useLinesOnly) && currency !== 'DKK' ? currency : undefined,
+          exchangeRate: (receiptCardHasData || useLinesOnly) && currency !== 'DKK' && exchangeRate ? Math.round(parseFloat(exchangeRate) * 10000) / 10000 : undefined,
           description: txDescription,
           vatPercent: txVatPercent,
           receiptImage: receiptImagePath,
@@ -1280,9 +1414,9 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
           // Solution B: per-line items so the backend can create a proper
           // multi-line journal entry with per-line accounts + VAT codes.
           lineItems: txLineItems,
-          // Offset (Modkonto) account — what the purchase is PAID FROM
-          // (bank, cash, or creditor). The backend uses this for the payment
-          // line instead of hardcoded 1100. Fixes Erhvervsstyrelsen R8.
+          // Payment ("Betalt fra") account — what the purchase is PAID FROM
+          // (bank, cash, or supplier debt). The backend uses this for the
+          // payment line instead of hardcoded 1100. Fixes Erhvervsstyrelsen R8.
           offsetAccountId: offsetAccountId || undefined,
           // Purchase credit note: tag the document + link the original purchase.
           // The amounts are already negative (set by the autofill handler or
@@ -1366,7 +1500,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     } finally {
       setIsLoading(false);
     }
-  }, [date, amount, currency, exchangeRate, includesVAT, netAmount, parsedAmount, description, vatPercent, receiptFile, selectedAccountId, offsetAccountId, clearReceipt, onSuccess, isDa, handleMutationError, receiptCardHasData, purchaseLinesHasData, purchaseLines, purchaseLinesDate, lineTotals, isRecurring, recurringFrequency, recurringStartDate, recurringEndDate, clearDraft, isCreditNote, originalPurchaseId]);
+  }, [date, amount, currency, exchangeRate, includesVAT, netAmount, parsedAmount, description, vatPercent, receiptFile, selectedAccountId, offsetAccountId, clearReceipt, onSuccess, isDa, handleMutationError, receiptCardHasData, useLinesOnly, purchaseLinesHasData, purchaseLines, purchaseLinesDate, lineTotals, isRecurring, recurringFrequency, recurringStartDate, recurringEndDate, clearDraft, isCreditNote, originalPurchaseId, layout]);
 
   // ─── RENDER ───
 
@@ -1378,13 +1512,15 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     </div>
   );
 
-  // Shared: Expense account select
+  // Shared: Expense account select (compact/mobile only — the desktop cards
+  // layout books per purchase line instead, so there is exactly ONE place to
+  // choose the expense account there)
   const renderAccountSelect = (cardDisabled?: boolean) => (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <BookOpen className="h-4 w-4 text-[#0d9488] dark:text-[#2dd4bf]" />
         <Label className="dark:text-gray-300 text-sm font-medium">
-          {isDa ? 'Fra konto' : 'From account'}
+          {isDa ? 'Konto' : 'Account'}
         </Label>
         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/20 dark:text-[#2dd4bf]">
           6xxx–9xxx
@@ -1430,19 +1566,21 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     </div>
   );
 
-  // Shared: Offset account (Modkonto) select — bank/cash (1000-1999) +
-  // creditors (5000-5999). Lets the user pick what the purchase is paid FROM.
-  // Fixes Erhvervsstyrelsen R8: previously 1100 was hardcoded in the backend
-  // and the user had no way to choose bank/creditor/cash.
+  // Shared: Payment account ("Betalt fra") select — bank/cash (groups BANK
+  // and CASH) + supplier debt (group PAYABLES). Lets the user pick what the
+  // purchase is paid FROM — or that it is not paid yet. Fixes Erhvervsstyrelsen
+  // R8: previously 1100 was hardcoded in the backend and the user had no way
+  // to choose; the old number-range filter never matched the seeded chart's
+  // Leverandørgæld (2000).
   const renderOffsetAccountSelect = () => (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <ArrowRightLeft className="h-4 w-4 text-[#0d9488] dark:text-[#2dd4bf]" />
         <Label className="dark:text-gray-300 text-sm font-medium">
-          {isDa ? 'Modkonto' : 'Offset account'}
+          {isDa ? 'Betalt fra' : 'Paid from'}
         </Label>
         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/20 dark:text-[#2dd4bf]">
-          {isDa ? 'Bank/kreditor' : 'Bank/Creditor'}
+          {isDa ? 'Bank · kasse · leverandørgæld' : 'Bank · Cash · Payables'}
         </span>
         <span className="text-[10px] text-red-500 dark:text-red-400 ml-1">*</span>
       </div>
@@ -1454,15 +1592,15 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         <SelectTrigger className={`bg-gray-50 dark:bg-white/5 ${offsetAccountError ? 'border-red-400 dark:border-red-500' : ''}`}>
           <SelectValue placeholder={accountsLoading
             ? (isDa ? 'Indlæser konti...' : 'Loading accounts...')
-            : (isDa ? 'Vælg modkonto...' : 'Select offset account...')
+            : (isDa ? 'Vælg betalingskonto...' : 'Select payment account...')
           } />
         </SelectTrigger>
         <SelectContent className="bg-white dark:bg-[#1a1f1e] max-h-72">
           {groupedOffsetAccounts.length === 0 && !accountsLoading && (
             <div className="px-2 py-3 text-xs text-gray-500 dark:text-gray-400 text-center">
               {isDa
-                ? 'Ingen bank- eller kreditorkonti fundet. Gå til Kontoplan for at oprette dem.'
-                : 'No bank or creditor accounts found. Go to Chart of Accounts to create them.'}
+                ? 'Ingen bank-, kasse- eller leverandørgældskonti fundet. Gå til Kontoplan for at oprette dem.'
+                : 'No bank, cash, or accounts-payable accounts found. Go to Chart of Accounts to create them.'}
             </div>
           )}
           {groupedOffsetAccounts.map((group) => (
@@ -1489,13 +1627,75 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
       {selectedOffsetAccount && (
         <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
           <Info className="h-3 w-3 shrink-0" />
-          {isDa
-            ? `Betaling via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.name}`
-            : `Paid via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.nameEn || selectedOffsetAccount.name}`}
+          {selectedOffsetAccount.group === 'PAYABLES'
+            ? (isDa
+              ? `Ikke betalt endnu — bogføres på ${selectedOffsetAccount.number} ${selectedOffsetAccount.name}`
+              : `Not yet paid — posted to ${selectedOffsetAccount.number} ${selectedOffsetAccount.nameEn || selectedOffsetAccount.name}`)
+            : (isDa
+              ? `Betaling via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.name}`
+              : `Paid via: ${selectedOffsetAccount.number} ${selectedOffsetAccount.nameEn || selectedOffsetAccount.name}`)}
         </p>
       )}
     </div>
   );
+
+  // Shared: Posting preview (Bogføringsoverblik) — the debit/credit lines the
+  // purchase will produce, shown before saving (desktop cards layout). The
+  // green "Balanceret" badge mirrors the backend's balance validation.
+  const renderPostingPreview = () => {
+    if (!postingPreview) return null;
+    const { lines: previewLines, totalDebit, totalCredit, balanced } = postingPreview;
+    return (
+      <div className="rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] p-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <ArrowRightLeft className="h-3.5 w-3.5 text-[#0d9488] dark:text-[#2dd4bf]" />
+            <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+              {isDa ? 'Bogføringsoverblik' : 'Posting preview'}
+            </span>
+          </div>
+          <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+            balanced
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400'
+              : 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400'
+          }`}>
+            {balanced
+              ? (isDa ? 'Balanceret' : 'Balanced')
+              : (isDa ? 'Ubalanceret' : 'Unbalanced')}
+          </span>
+        </div>
+        <div className="grid grid-cols-[5.5rem_1fr_4.5rem_4.5rem] gap-x-2 text-[10px] uppercase tracking-wider text-gray-400 dark:text-gray-500">
+          <span>{isDa ? 'Konto' : 'Account'}</span>
+          <span>{isDa ? 'Beskrivelse' : 'Description'}</span>
+          <span className="text-right">{isDa ? 'Debet' : 'Debit'}</span>
+          <span className="text-right">{isDa ? 'Kredit' : 'Credit'}</span>
+        </div>
+        <div className="space-y-1">
+          {previewLines.map((pl, i) => (
+            <div key={i} className="grid grid-cols-[5.5rem_1fr_4.5rem_4.5rem] gap-x-2 text-xs items-baseline">
+              <span className="font-mono text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {pl.accountNumber} {pl.accountName}
+              </span>
+              <span className="text-gray-600 dark:text-gray-300 truncate" title={pl.description}>{pl.description}</span>
+              <span className={`text-right tabular-nums ${pl.debit > 0 ? 'text-gray-900 dark:text-white font-medium' : 'text-gray-300 dark:text-gray-600'}`}>
+                {pl.debit > 0 ? formatDanishNumber(pl.debit) : '—'}
+              </span>
+              <span className={`text-right tabular-nums ${pl.credit > 0 ? 'text-gray-900 dark:text-white font-medium' : 'text-gray-300 dark:text-gray-600'}`}>
+                {pl.credit > 0 ? formatDanishNumber(pl.credit) : '—'}
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-between border-t border-gray-200 dark:border-white/10 pt-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+          <span>{isDa ? 'I alt' : 'Total'}</span>
+          <span className="flex gap-6 tabular-nums">
+            <span>{formatDanishNumber(totalDebit)}</span>
+            <span>{formatDanishNumber(totalCredit)}</span>
+          </span>
+        </div>
+      </div>
+    );
+  };
 
   // Shared: Amount & Date (amount first)
   // Shared: Recurring purchase toggle
@@ -1531,7 +1731,9 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
     </div>
   );
 
-  // Shared: Date field (transforms when recurring is active)
+  // Shared: Date field (compact/mobile only — the desktop cards layout has
+  // its own voucher date bound to purchaseLinesDate; transforms when
+  // recurring is active)
   const renderDateField = () => (
     isRecurring ? (
       <div className="space-y-3 overflow-hidden transition-all duration-300">
@@ -1556,12 +1758,12 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
         {/* Start Date + End Date */}
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label htmlFor={layout === 'cards' ? 'date-cards' : 'date'} className="dark:text-gray-300 text-sm font-medium">
+            <Label htmlFor="recurring-start" className="dark:text-gray-300 text-sm font-medium">
               {isDa ? 'Startdato' : 'Start Date'}
               <span className="text-[10px] text-red-500 dark:text-red-400 ml-1">*</span>
             </Label>
             <Input
-              id={layout === 'cards' ? 'date-cards' : 'date'}
+              id="recurring-start"
               type="date"
               value={recurringStartDate}
               onChange={(e) => setRecurringStartDate(e.target.value)}
@@ -1587,8 +1789,8 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
       </div>
     ) : (
       <div className="space-y-1.5">
-        <Label htmlFor={layout === 'cards' ? 'date-cards' : 'date'} className="dark:text-gray-300 text-sm font-medium">{t('date')}</Label>
-        <Input id={layout === 'cards' ? 'date-cards' : 'date'} type="date" value={date} onChange={(e) => { setDate(e.target.value); dateManuallySetRef.current = true; }} required disabled={isLoading} className="bg-gray-50 dark:bg-white/5 text-sm" />
+        <Label htmlFor="date" className="dark:text-gray-300 text-sm font-medium">{t('date')}</Label>
+        <Input id="date" type="date" value={date} onChange={(e) => { setDate(e.target.value); dateManuallySetRef.current = true; }} required disabled={isLoading} className="bg-gray-50 dark:bg-white/5 text-sm" />
       </div>
     )
   );
@@ -1883,7 +2085,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
               <Select
                 value={item.accountId}
                 onValueChange={(val) => updatePurchaseLineItem(index, 'accountId', val)}
-                disabled={!purchaseLinesHasData || (!(item.description?.trim()) && item.unitPrice === 0 && !item.accountId)}
+                disabled={isLoading}
               >
                 <SelectTrigger className="h-10 bg-gray-50 dark:bg-white/5">
                   <SelectValue placeholder={isDa ? 'Vælg konto...' : 'Select account...'} />
@@ -2012,7 +2214,7 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
   const renderSubmit = () => (
     <Button
       type="submit"
-      disabled={isLoading || (layout === 'cards' && !receiptCardHasData && !purchaseLinesHasData)}
+      disabled={isLoading || (layout === 'cards' && !purchaseLinesHasData)}
       className={`bg-[#0d9488] hover:bg-[#0f766e] text-white font-semibold transition-colors ${layout === 'cards' ? 'h-12 text-base px-8' : 'w-full h-11'}`}
     >
       {isLoading ? (
@@ -2273,8 +2475,13 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
               <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#14b8a6] to-[#0d9488] flex items-center justify-center shrink-0">
                 <BookOpen className="h-4 w-4 text-white" />
               </div>
-              {isDa ? 'Købsnota & kvittering' : 'Purchase Note & Receipts'}
+              {isDa ? 'Bilagsoplysninger' : 'Voucher Details'}
             </CardTitle>
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+              {isDa
+                ? 'Beløb, konti og moms vælges på købslinjerne herunder.'
+                : 'Amounts, accounts, and VAT are entered on the purchase lines below.'}
+            </p>
           </CardHeader>
           <CardContent className="space-y-5">
             {/* ── Recurring purchase toggle (hidden for credit notes — a credit
@@ -2290,92 +2497,48 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
               <ResponsiveSwitch checked={isRecurring} onCheckedChange={setIsRecurring} disabled={isLoading} />
             </div>
             )}
-
-            {/* ── 1. Beløb (Amount) ── */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="dark:text-gray-300 text-sm font-medium">{t('amount')}</Label>
-                <div className="flex items-center gap-1.5">
-                  <Label className="text-[11px] text-[#0d9488] dark:text-[#2dd4bf] cursor-pointer">{t('amountIncludesVAT')}</Label>
-                  <ResponsiveSwitch checked={includesVAT} onCheckedChange={setIncludesVAT} disabled={isLoading} />
-                </div>
-              </div>
-              <div className="relative">
-                <Input type="number" step="0.01" placeholder="0,00" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={isLoading} className="h-12 text-xl font-bold text-right pr-14 bg-gray-50 dark:bg-white/5 tabular-nums" />
-                <div className="absolute right-3 top-1/2 -translate-y-1/2"><span className="text-xs font-semibold text-gray-400 dark:text-gray-500">DKK</span></div>
-              </div>
-              {includesVAT && (
-                <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1"><Info className="h-3 w-3" />{t('grossToNetInfo')}</p>
-              )}
-            </div>
-
-            {/* Description */}
-            {renderDescription()}
-
-            {/* Net / VAT / Gross calculation row */}
-            {amount && parsedAmount > 0 && (
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-lg bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 px-3 py-2.5 text-center">
-                  <p className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">{t('netAmountShort')}</p>
-                  <p className="text-sm font-bold text-gray-900 dark:text-white tabular-nums">{formatDanishNumber(netAmount)}</p>
-                </div>
-                <div className="rounded-lg bg-[#0d9488]/5 dark:bg-[#2dd4bf]/5 border border-[#0d9488]/15 dark:border-[#2dd4bf]/15 px-3 py-2.5 text-center">
-                  <p className="text-[10px] uppercase tracking-wider text-[#0d9488] dark:text-[#2dd4bf] mb-1">{t('vatShort')}</p>
-                  <p className="text-sm font-bold text-[#0d9488] dark:text-[#2dd4bf] tabular-nums">{formatDanishNumber(vatAmount)}</p>
-                </div>
-                <div className="rounded-lg bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 px-3 py-2.5 text-center">
-                  <p className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">{t('grossShort')}</p>
-                  <p className="text-sm font-bold text-gray-900 dark:text-white tabular-nums">{formatDanishNumber(totalAmount)}</p>
-                </div>
-              </div>
+            {isRecurring && purchaseLinesHasData && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-start gap-1">
+                <Info className="h-3 w-3 mt-0.5 shrink-0" />
+                {isDa
+                  ? 'Gentagende indkøb oprettes med første linjes konto og momskode og bogføres senere via bankkonto 1100.'
+                  : 'Recurring purchases use the first line\u2019s account and VAT code and are posted later via bank account 1100.'}
+              </p>
             )}
 
-            <div className="border-t border-gray-100 dark:border-white/5" />
-
-            {/* ── 2. Moms % & Valuta ── */}
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label className="dark:text-gray-300 text-sm font-medium">{isDa ? 'Moms %' : 'VAT %'}</Label>
-                  <VATCodeSelect
-                    value={vatCode}
-                    onValueChange={(code) => {
-                      setVatCode(code);
-                      setVatPercent(String(VAT_RATE_MAP[code] ?? 0));
-                    }}
-                    direction="input"
-                    disabled={isLoading}
-                    triggerClassName="bg-gray-50 dark:bg-white/5"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="dark:text-gray-300 text-sm font-medium">{t('currency')}</Label>
-                  <Select value={currency} onValueChange={(val) => {
-          setCurrency(val);
-          if (val === 'DKK') {
-            setExchangeRate('');
-            setRateDate(null);
-          } else {
-            fetchExchangeRate(val);
-          }
-        }}>
-                    <SelectTrigger className="bg-gray-50 dark:bg-white/5"><SelectValue /></SelectTrigger>
-                    <SelectContent className="bg-white dark:bg-[#1a1f1e]">{CURRENCIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-              </div>
-              {currency !== 'DKK' && (
-                <div className="space-y-1.5">
-                  <Label className="dark:text-gray-300 text-sm font-medium">{t('exchangeRate')} ({currency} → DKK)</Label>
-                  <Input type="number" step="0.0001" min="0" placeholder="0.0000" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} onBlur={(e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) setExchangeRate(String(Math.round(v * 10000) / 10000)); }} disabled={isLoading} className="bg-gray-50 dark:bg-white/5" />
-                </div>
-              )}
+            {/* ── 1. Bilagsdato ── */}
+            <div className="space-y-1.5">
+              <Label htmlFor="date-cards" className="dark:text-gray-300 text-sm font-medium">{t('date')}</Label>
+              <Input id="date-cards" type="date" value={purchaseLinesDate} onChange={(e) => { setPurchaseLinesDate(e.target.value); purchaseLinesDateManuallySetRef.current = true; }} required disabled={isLoading} className="bg-gray-50 dark:bg-white/5 text-sm" />
             </div>
 
+            {/* Description (bruges som bilagstitel hvis linjerne ikke har egne) */}
+            {renderDescription()}
+
             <div className="border-t border-gray-100 dark:border-white/5" />
 
-            {/* ── 3. Dato / Recurring dates ── */}
-            {isRecurring ? (
+            {/* ── 2. Valuta ── (moms vælges pr. linje på købslinjerne) */}
+            <div className="space-y-1.5">
+              <Label className="dark:text-gray-300 text-sm font-medium">{t('currency')}</Label>
+              <Select value={currency} onValueChange={(val) => {
+                setCurrency(val);
+                if (val === 'DKK') {
+                  setExchangeRate('');
+                  setRateDate(null);
+                } else {
+                  fetchExchangeRate(val);
+                }
+              }}>
+                <SelectTrigger className="bg-gray-50 dark:bg-white/5"><SelectValue /></SelectTrigger>
+                <SelectContent className="bg-white dark:bg-[#1a1f1e]">{CURRENCIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            {renderExchangeRate()}
+
+            <div className="border-t border-gray-100 dark:border-white/5" />
+
+            {/* ── 3. Gentagende indkøb: frekvens + periode ── */}
+            {isRecurring && (
               <div className="space-y-3 overflow-hidden transition-all duration-300">
                 {/* Frequency */}
                 <div className="space-y-1.5">
@@ -2394,11 +2557,11 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
                 {/* Start Date + End Date */}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="date-cards" className="dark:text-gray-300 text-sm font-medium">
+                    <Label htmlFor="recurring-start-cards" className="dark:text-gray-300 text-sm font-medium">
                       {isDa ? 'Startdato' : 'Start Date'}
                       <span className="text-[10px] text-red-500 dark:text-red-400 ml-1">*</span>
                     </Label>
-                    <Input id="date-cards" type="date" value={recurringStartDate}
+                    <Input id="recurring-start-cards" type="date" value={recurringStartDate}
                            onChange={(e) => setRecurringStartDate(e.target.value)}
                            required disabled={isLoading}
                            className="bg-gray-50 dark:bg-white/5 text-sm" />
@@ -2415,22 +2578,11 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
                   </div>
                 </div>
               </div>
-            ) : (
-              <div className="space-y-1.5">
-                <Label htmlFor="date-cards" className="dark:text-gray-300 text-sm font-medium">{t('date')}</Label>
-                <Input id="date-cards" type="date" value={date} onChange={(e) => { setDate(e.target.value); dateManuallySetRef.current = true; }} required disabled={isLoading} className="bg-gray-50 dark:bg-white/5 text-sm" />
-              </div>
             )}
 
-            <div className="border-t border-gray-100 dark:border-white/5" />
-
-            {/* ── 4. Fra konto ── */}
-            {renderAccountSelect(!receiptCardHasData)}
-
-            {/* ── 4b. Modkonto (Offset account) — what the purchase is paid FROM ── */}
-            {/* Visible in BOTH the receipt-card path and the purchase-lines path
-                so the user can always choose bank/creditor/cash. Fixes
-                Erhvervsstyrelsen R8: previously 1100 was hardcoded. */}
+            {/* ── 4. Betalt fra — what the purchase is paid FROM (bank/cash)
+                or that it stays unpaid (supplier debt). Fixes Erhvervsstyrelsen
+                R8: previously 1100 was hardcoded in the backend. ── */}
             {renderOffsetAccountSelect()}
 
             <div className="border-t border-gray-100 dark:border-white/5" />
@@ -2490,17 +2642,17 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
             </Button>
           </div>
         </CardHeader>
-        <CardContent>
-          {/* Date field for purchase lines */}
-          <div className="space-y-1.5 mb-4">
-            <div className="flex items-center gap-2">
-              <CalendarDays className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <Label className="dark:text-gray-300 text-sm font-medium">{t('date')}</Label>
-            </div>
-            <Input type="date" value={purchaseLinesDate} onChange={(e) => { setPurchaseLinesDate(e.target.value); purchaseLinesDateManuallySetRef.current = true; }} className="bg-gray-50 dark:bg-white/5 text-sm" />
-          </div>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-gray-500 dark:text-gray-400">
+            {isDa
+              ? 'Hver linje bogføres på sin egen konto med sin egen momskode — et simpelt køb er bare én linje.'
+              : 'Each line is posted to its own account with its own VAT code — a simple purchase is just one line.'}
+          </p>
 
           {renderLineItems()}
+
+          {/* Bogføringsoverblik — debit/kredit linjerne bilaget vil producere */}
+          {renderPostingPreview()}
 
           {/* Submit row */}
           <div className="flex items-center justify-between mt-6 pt-4 border-t border-gray-100 dark:border-white/5">
