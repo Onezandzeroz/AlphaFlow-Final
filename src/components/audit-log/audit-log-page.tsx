@@ -460,9 +460,32 @@ function parseChanges(changes: unknown): ChangeDiff[] {
   return [];
 }
 
-function formatValue(value: unknown): string {
+function formatValue(value: unknown, isDanish?: boolean): string {
   if (value === null || value === undefined) return '—';
-  if (typeof value === 'object') return JSON.stringify(value);
+  if (value === true) return isDanish ? 'Ja' : 'Yes';
+  if (value === false) return isDanish ? 'Nej' : 'No';
+  if (typeof value === 'number') return value.toLocaleString(isDanish ? 'da-DK' : 'en-GB');
+  if (typeof value === 'string') {
+    // Translate known enum values
+    const translations: Record<string, { da: string; en: string }> = {
+      SALE: { da: 'Salg', en: 'Sale' }, PURCHASE: { da: 'Køb', en: 'Purchase' },
+      SALARY: { da: 'Løn', en: 'Salary' }, BANK: { da: 'Bank', en: 'Bank' },
+      DRAFT: { da: 'Kladde', en: 'Draft' }, SENT: { da: 'Sendt', en: 'Sent' },
+      PAID: { da: 'Betalt', en: 'Paid' }, CANCELLED: { da: 'Annulleret', en: 'Cancelled' },
+      POSTED: { da: 'Bogført', en: 'Posted' },
+      cash_receipt: { da: 'Kassekvittering', en: 'Cash receipt' },
+      ASSET: { da: 'Aktiv', en: 'Asset' }, LIABILITY: { da: 'Passiv', en: 'Liability' },
+      EQUITY: { da: 'Egenkapital', en: 'Equity' }, REVENUE: { da: 'Omsætning', en: 'Revenue' },
+      EXPENSE: { da: 'Omkostning', en: 'Expense' },
+    };
+    return translations[value]?.[isDanish ? 'da' : 'en'] || value;
+  }
+  if (typeof value === 'object') {
+    // For objects, extract the 'new' value if present (common audit log pattern)
+    const obj = value as Record<string, unknown>;
+    if (obj.new !== undefined) return formatValue(obj.new, isDanish);
+    return String(value);
+  }
   return String(value);
 }
 
@@ -1058,18 +1081,18 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                     {getEntityTypeLabel(log.entityType, language)}
                                   </span>
                                   {log.entityId && (
-                                    <code className="bg-gray-100 dark:bg-white/5 px-1.5 py-0.5 rounded font-mono dark:text-gray-400">
-                                      {log.entityId.length > 20
-                                        ? `${log.entityId.slice(0, 12)}...`
+                                    <span className="text-xs text-gray-400 dark:text-gray-500">
+                                      {isDanish ? 'ID:' : 'ID:'} {log.entityId.length > 12
+                                        ? `${log.entityId.slice(0, 8)}…${log.entityId.slice(-4)}`
                                         : log.entityId}
-                                    </code>
+                                    </span>
                                   )}
                                 </div>
 
                                 {changes.length > 0 ? (
                                   <div className="space-y-2">
                                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
-                                      {isDanish ? 'Fielddiff' : 'Field Changes'}
+                                      {isDanish ? 'Ændringer' : 'Changes'}
                                     </p>
                                     <div className="rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
                                       {changes.map((change, idx) => (
@@ -1085,14 +1108,14 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                           <div className="flex items-center gap-2 text-xs">
                                             {change.oldValue !== null && (
                                               <>
-                                                <span className="text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-500/10 px-1.5 py-0.5 rounded font-mono truncate max-w-[200px]">
-                                                  {formatValue(change.oldValue)}
+                                                <span className="text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-500/10 px-1.5 py-0.5 rounded truncate max-w-[200px]">
+                                                  {formatValue(change.oldValue, isDanish)}
                                                 </span>
                                                 <ArrowRight className="h-3 w-3 text-gray-400 shrink-0" />
                                               </>
                                             )}
-                                            <span className="text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded font-mono truncate max-w-[200px]">
-                                              {formatValue(change.newValue)}
+                                            <span className="text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded truncate max-w-[200px]">
+                                              {formatValue(change.newValue, isDanish)}
                                             </span>
                                           </div>
                                         </div>
@@ -1101,7 +1124,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                   </div>
                                 ) : (
                                   <div className="flex items-center gap-2 text-sm text-gray-400">
-                                    <FileJson className="h-4 w-4" />
+                                    <FileText className="h-4 w-4" />
                                     <span>{isDanish ? 'Ingen feltændringer registreret' : 'No field changes recorded'}</span>
                                   </div>
                                 )}
