@@ -1651,7 +1651,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
 
           <div className="flex-1 overflow-y-auto -mx-6 px-6">
             <div className="space-y-4 py-4">
-              {/* Form Header Fields */}
+              {/* Form Header Fields — clean 2-row layout */}
+              {/* Row 1: Dato + Eksternt bilagsnr. + Næste bilagsnr. (3 cols) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {/* Date */}
                 <div className="space-y-1.5">
@@ -1666,27 +1667,38 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   />
                 </div>
 
-                {/* Reference / eksternt bilagsnr. (GAP V-5 fix — label var før "Bilagsnummer" hvilket forvirrede brugere) */}
+                {/* Reference / eksternt bilagsnr. — helper text moved to tooltip */}
                 <div className="space-y-1.5">
-                  <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-1">
                     {isDanish ? 'Eksternt bilagsnr.' : 'External ref.'}
-                    <span className="text-gray-400 dark:text-gray-500 ml-1">({isDanish ? 'valgfrit' : 'optional'})</span>
+                    <span className="text-gray-400 dark:text-gray-500 text-xs font-normal">({isDanish ? 'valgfrit' : 'optional'})</span>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button type="button" className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 cursor-help">
+                            <Info className="h-3 w-3" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-xs">
+                          <p className="text-xs">
+                            {isDanish
+                              ? 'Din egen reference (f.eks. leverandørfaktura-nummer). Det fortløbende bilagsnummer tildeles automatisk ved bogføring.'
+                              : 'Your own reference (e.g. supplier invoice number). The sequential voucher number is auto-assigned on posting.'}
+                          </p>
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
                   </Label>
                   <Input
                     value={formReference}
                     onChange={(e) => setFormReference(e.target.value)}
-                    placeholder={isDanish ? 'f.eks. KE-001, leverandørfaktura-nr.' : 'e.g. KE-001, supplier invoice no.'}
+                    placeholder={isDanish ? 'KE-001' : 'KE-001'}
                     className="bg-gray-50 dark:bg-white/5"
                   />
-                  <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                    {isDanish
-                      ? 'Din egen reference (f.eks. leverandørfaktura-nummer). Det fortløbende bilagsnummer tildeles automatisk ved bogføring.'
-                      : 'Your own reference (e.g. supplier invoice number). The sequential voucher number is auto-assigned on posting.'}
-                  </p>
                 </div>
 
-                {/* Næste bilagsnummer preview (GAP V-7 fix) — subtil readonly visning af hvad bilaget får ved bogføring */}
-                {nextVoucherPreview && !editingEntry && (
+                {/* Næste bilagsnummer preview */}
+                {nextVoucherPreview && !editingEntry ? (
                   <div className="space-y-1.5">
                     <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
                       {isDanish ? 'Næste bilagsnr.' : 'Next voucher no.'}
@@ -1696,24 +1708,30 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         {nextVoucherPreview}
                       </span>
                       <span className="ml-2 text-[10px] text-gray-400 dark:text-gray-500">
-                        {isDanish ? '(tildeles automatisk ved bogføring)' : '(auto-assigned on posting)'}
+                        {isDanish ? '(auto)' : '(auto)'}
                       </span>
                     </div>
                   </div>
+                ) : (
+                  /* Placeholder when no preview — keeps grid stable */
+                  <div className="space-y-1.5 invisible hidden sm:block">
+                    <Label className="text-sm font-medium">&nbsp;</Label>
+                    <div className="h-9" />
+                  </div>
                 )}
+              </div>
 
-                {/* Description */}
-                <div className="space-y-1.5 sm:col-span-1">
-                  <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {isDanish ? 'Beskrivelse' : 'Description'} <span className="text-red-500">*</span>
-                  </Label>
-                  <Input
-                    value={formDescription}
-                    onChange={(e) => setFormDescription(e.target.value)}
-                    placeholder={isDanish ? 'f.eks. Betaling til leverandør' : 'e.g. Payment to supplier'}
-                    className="bg-gray-50 dark:bg-white/5"
-                  />
-                </div>
+              {/* Row 2: Beskrivelse (full width) */}
+              <div className="space-y-1.5">
+                <Label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {isDanish ? 'Beskrivelse' : 'Description'} <span className="text-red-500">*</span>
+                </Label>
+                <Input
+                  value={formDescription}
+                  onChange={(e) => setFormDescription(e.target.value)}
+                  placeholder={isDanish ? 'f.eks. Betaling til leverandør' : 'e.g. Payment to supplier'}
+                  className="bg-gray-50 dark:bg-white/5"
+                />
               </div>
 
               {/* ── Currency + Exchange rate ──
@@ -1803,7 +1821,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                     {isDanish ? 'Posteringslinjer' : 'Entry Lines'}
                   </span>
                   <Badge variant="outline" className="text-xs font-normal">
-                    {formLines.length} {isDanish ? 'linjer' : 'lines'}
+                    {formLines.length} {isDanish ? (formLines.length === 1 ? 'linje' : 'linjer') : (formLines.length === 1 ? 'line' : 'lines')}
                   </Badge>
                 </div>
                 <Button
@@ -1830,9 +1848,9 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
 
               {/* Lines */}
               <div className="space-y-2">
-                {/* Desktop header */}
+                {/* Desktop header — wider amounts + text columns */}
                 <div className="hidden sm:grid grid-cols-12 gap-2 px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider bg-gray-50/50 dark:bg-white/5 rounded-md">
-                  <div className="col-span-5">
+                  <div className="col-span-4">
                     {isDanish ? 'Konto' : 'Account'} <span className="text-red-500">*</span>
                   </div>
                   <div className="col-span-2 text-right">
@@ -1841,7 +1859,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   <div className="col-span-2 text-right">
                     {isDanish ? 'Kredit' : 'Credit'}
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-3">
                     {isDanish ? 'Tekst' : 'Note'}
                   </div>
                   <div className="col-span-1" />
@@ -1859,7 +1877,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       }`}
                     >
                       {/* Account Select */}
-                      <div className="sm:col-span-5 sm:px-1">
+                      <div className="sm:col-span-4 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Konto' : 'Account'} <span className="text-red-500">*</span>
@@ -1902,7 +1920,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       </div>
 
                       {/* Debit */}
-                      <div className="sm:col-span-2 sm:px-1">
+                      <div className="sm:col-span-2 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Debet' : 'Debit'}
@@ -1920,7 +1938,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       </div>
 
                       {/* Credit */}
-                      <div className="sm:col-span-2 sm:px-1">
+                      <div className="sm:col-span-2 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Kredit' : 'Credit'}
@@ -1938,7 +1956,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       </div>
 
                       {/* Description */}
-                      <div className="sm:col-span-2 sm:px-1">
+                      <div className="sm:col-span-3 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Tekst' : 'Note'}
