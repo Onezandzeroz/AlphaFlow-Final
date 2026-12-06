@@ -24,6 +24,72 @@ import { useWriteAccessGuard } from '@/hooks/use-write-access-guard';
 
 type PageView = 'list' | 'create';
 
+/** Minimal Transaction shape from /api/transactions — only the fields
+ *  needed to merge manual purchases into the unified purchase list. */
+interface PurchaseTransaction {
+  id: string;
+  date: string;
+  type: string;
+  amount: number | string;
+  amountDKK?: number | string | null;
+  vatPercent?: number | string | null;
+  currency?: string | null;
+  description: string;
+  documentType?: string | null;
+  cancelled?: boolean;
+  receiptImage?: string | null;
+  bankReconciled?: boolean;
+  /** true = e-invoice pseudo-transaction already union'd in by
+   *  /api/transactions (POSTED/SETTLED ReceivedInvoices). Excluded below so
+   *  they don't double up with the ReceivedInvoice data from
+   *  /api/invoices/received. */
+  isReceivedInvoice?: boolean;
+  createdAt?: string;
+}
+
+/** Map a manual purchase (or purchase credit note) Transaction to the
+ *  unified ReceivedInvoice shape so PostedEInvoicesList can render it
+ *  alongside e-invoices in ONE list:
+ *  - `manual-` id prefix → unique React keys vs. e-invoice cuids
+ *  - PURCHASE_CREDIT_NOTE → documentType 'CREDIT_NOTE' (the list's green
+ *    reversal styling + negative amount display then applies)
+ *  - credit notes are stored with negative amounts, but the list negates
+ *    credit notes itself → pass the absolute value
+ *  - bankReconciled (bank recon matched the payment) → status 'SETTLED'
+ *    ("Betalt"), otherwise 'POSTED' ("Bogført") */
+function manualPurchaseToUnified(t: PurchaseTransaction): ReceivedInvoice {
+  const isCreditNote = t.documentType === 'PURCHASE_CREDIT_NOTE';
+  const raw = t.amountDKK != null ? Number(t.amountDKK) : Number(t.amount);
+  const net = Math.abs(isNaN(raw) ? 0 : raw);
+  // Gross = net × (1 + VAT%) — Transaction.amount stores NET, and the list
+  // shows GROSS (brutto) to match what the user sees on the physical invoice,
+  // what appears on the bank statement, and what e-invoices display
+  // (payableAmount). Display-only — no calculations are affected.
+  const vatPct = t.vatPercent != null ? Number(t.vatPercent) : 0;
+  const gross = net * (1 + (isNaN(vatPct) ? 0 : vatPct) / 100);
+  return {
+    id: `manual-${t.id}`,
+    invoiceNumber: '',
+    supplierName: t.description,
+    supplierCvr: null,
+    issueDate: t.date,
+    dueDate: null,
+    payableAmount: gross,
+    taxAmount: gross - net,
+    taxExclusiveAmount: net,
+    currencyCode: t.currency || 'DKK',
+    format: 'MANUAL',
+    documentType: isCreditNote ? 'CREDIT_NOTE' : 'INVOICE',
+    status: t.bankReconciled ? 'SETTLED' : 'POSTED',
+    journalEntryId: null,
+    postedAt: null,
+    settledAt: null,
+    createdAt: t.createdAt || t.date,
+    source: 'manual',
+    receiptImage: t.receiptImage ?? null,
+  };
+}
+
 interface PosteringerPageProps {
   user: any; // User type from auth-store
   defaultTab?: 'kobs-fakturaer' | 'kobs-kreditnota';
@@ -56,6 +122,13 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
   const [receivedInvoices, setReceivedInvoices] = useState<ReceivedInvoice[]>([]);
   const receivedInvoicesVersion = useDataVersion('received-invoices');
 
+  // ── Local manual purchases (Transaction rows, type=PURCHASE) ──
+  // Merged with the e-invoices above into ONE unified "Købsfakturaer" /
+  // "Købs-kreditnota" list, so locally created purchases appear alongside
+  // e-invoices (previously the tabs only showed ReceivedInvoice records).
+  const [transactions, setTransactions] = useState<PurchaseTransaction[]>([]);
+  const transactionsVersion = useDataVersion('transactions');
+
   const fetchReceivedInvoices = useCallback(async () => {
     try {
       const res = await fetch('/api/invoices/received?limit=100');
@@ -71,6 +144,22 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
   useEffect(() => {
     fetchReceivedInvoices();
   }, [fetchReceivedInvoices, receivedInvoicesVersion]);
+
+  const fetchTransactions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/transactions');
+      if (res.ok) {
+        const data = await res.json();
+        setTransactions(data.transactions || []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch transactions:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchTransactions();
+  }, [fetchTransactions, transactionsVersion]);
   // Create mode: 'purchase' (default) or 'credit-note' (supplier credit note).
   // Mirrors the Salg & Faktura createMode — both flows reuse the same form.
   const [createMode, setCreateMode] = useState<'purchase' | 'credit-note'>('purchase');
@@ -104,15 +193,48 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
     () => receivedInvoices.filter((ri) => ri.status === 'POSTED' || ri.status === 'SETTLED'),
     [receivedInvoices]
   );
-  // Posted regular purchase invoices (Købsfakturaer tab)
+  // Posted regular purchase invoices — e-invoice part of the Købsfakturaer tab
   const postedRegularInvoices = useMemo(
     () => postedInvoices.filter((ri) => !isCreditNoteType(ri)),
     [postedInvoices]
   );
-  // Posted purchase credit notes (Købs-kreditnota tab)
+  // Posted purchase credit notes — e-invoice part of the Købs-kreditnota tab
   const postedCreditNotes = useMemo(
     () => postedInvoices.filter((ri) => isCreditNoteType(ri)),
     [postedInvoices]
+  );
+
+  // ── Local manual purchases (the other half of the unified list) ──
+  // /api/transactions already unions in posted e-invoices as pseudo
+  // transactions (isReceivedInvoice: true) — excluded here so they don't
+  // double up with the ReceivedInvoice data above. Cancelled purchases are
+  // excluded (same rule the e-invoice side applies with POSTED/SETTLED).
+  const localPurchases = useMemo(
+    () => transactions.filter(
+      (t) => t.type === 'PURCHASE' && !t.cancelled && !t.isReceivedInvoice
+    ),
+    [transactions]
+  );
+  // Split manual purchases to mirror the e-invoice split for the two tabs
+  const localRegularPurchases = useMemo(
+    () => localPurchases.filter((t) => t.documentType !== 'PURCHASE_CREDIT_NOTE'),
+    [localPurchases]
+  );
+  const localPurchaseCreditNotes = useMemo(
+    () => localPurchases.filter((t) => t.documentType === 'PURCHASE_CREDIT_NOTE'),
+    [localPurchases]
+  );
+
+  // ── Unified lists: e-invoices + manual purchases in ONE array ──
+  // Common ReceivedInvoice shape (source: 'manual' | 'einvoice') → the
+  // Købsfakturaer / Købs-kreditnota tabs + count badges use these.
+  const unifiedPurchaseInvoices = useMemo(
+    () => [...postedRegularInvoices, ...localRegularPurchases.map(manualPurchaseToUnified)],
+    [postedRegularInvoices, localRegularPurchases]
+  );
+  const unifiedPurchaseCreditNotes = useMemo(
+    () => [...postedCreditNotes, ...localPurchaseCreditNotes.map(manualPurchaseToUnified)],
+    [postedCreditNotes, localPurchaseCreditNotes]
   );
 
   // Stats — 4 cards matching Salg & Faktura (Uafregnet / Forfaldent / Afregnet / Kladder)
@@ -280,12 +402,12 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
   const handleAddCreditNoteClick = useCallback(() => openCreate('credit-note'), [openCreate]);
 
   const tabs = [
-    // Posted e-invoices leave the e-inbox (staging area) and appear here,
-    // split into regular purchase invoices + purchase credit notes —
-    // mirroring the Salg & Faktura page's Salgsfakturaer / Salgs-kreditnota.
-    // Count badges match the Salg & Faktura tab display.
-    { id: 'kobs-fakturaer' as const, labelDa: 'Købsfakturaer', labelEn: 'Purchase invoices', icon: FileText, count: postedRegularInvoices.length },
-    { id: 'kobs-kreditnota' as const, labelDa: 'Købs-kreditnota', labelEn: 'Purchase credit notes', icon: FileMinus, count: postedCreditNotes.length },
+    // Unified purchase invoices = posted e-invoices (leave the e-inbox and
+    // appear here) + manually created purchases — mirroring the Salg &
+    // Faktura page's Salgsfakturaer / Salgs-kreditnota split. Count badges
+    // match the Salg & Faktura tab display.
+    { id: 'kobs-fakturaer' as const, labelDa: 'Købsfakturaer', labelEn: 'Purchase invoices', icon: FileText, count: unifiedPurchaseInvoices.length },
+    { id: 'kobs-kreditnota' as const, labelDa: 'Købs-kreditnota', labelEn: 'Purchase credit notes', icon: FileMinus, count: unifiedPurchaseCreditNotes.length },
   ];
 
   // ── Full-page create form (desktop) ──
@@ -483,9 +605,9 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
         {/* Tab content */}
         <div className="mt-4">
           {activeTab === 'kobs-kreditnota' ? (
-            <PostedEInvoicesList invoices={postedCreditNotes} />
+            <PostedEInvoicesList invoices={unifiedPurchaseCreditNotes} />
           ) : (
-            <PostedEInvoicesList invoices={postedRegularInvoices} />
+            <PostedEInvoicesList invoices={unifiedPurchaseInvoices} />
           )}
         </div>
       </div>

@@ -52,6 +52,14 @@ export interface ReceivedInvoice {
   responseXml?: string | null;
   /** Type of the generated response: INVOICE_RESPONSE | APPLICATION_RESPONSE | MESSAGE_LEVEL_RESPONSE */
   responseType?: string | null;
+  /** Origin of the record: 'manual' = locally created purchase/credit note
+   *  (Transaction row mapped to this shape by PosteringerPage) or
+   *  'einvoice' = received via Sproom/Peppol. Absent = e-invoice (the
+   *  /api/invoices/received payload doesn't set the field). Drives the
+   *  E-faktura / Manuelt source badge. */
+  source?: 'manual' | 'einvoice';
+  /** Receipt attachment path — only set for manual purchases. */
+  receiptImage?: string | null;
 }
 
 interface PostedEInvoicesListProps {
@@ -61,14 +69,16 @@ interface PostedEInvoicesListProps {
 }
 
 /**
- * Table view for posted received e-invoices (purchases). This is a "dumb"
+ * Table view for the UNIFIED purchase invoice list: posted received
+ * e-invoices (Sproom) + manually created purchases (Transaction rows mapped
+ * to the ReceivedInvoice shape by PosteringerPage). This is a "dumb"
  * component — it receives pre-filtered data from the parent and renders the
  * table + mobile cards. Stats cards + tab counts live in the parent
  * (PosteringerPage) so they match the Salg & Faktura layout.
  *
- * Green/red money-flow convention:
- *   - E-faktura (purchase):     red (money out)
- *   - E-kreditnota (reversal):  green (money back in)
+ * Green/red money-flow convention (both sources):
+ *   - Købsfaktura (purchase):     red (money out)
+ *   - Kreditnota (reversal):      green (money back in)
  */
 export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
   const { language } = useLanguageStore();
@@ -91,12 +101,12 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
             <div className="flex flex-col items-center justify-center py-16 gap-3">
               <Inbox className="h-10 w-10 text-gray-300 dark:text-gray-600" />
               <p className="text-sm text-gray-500 dark:text-gray-400">
-                {isDa ? 'Ingen bogførte e-fakturaer' : 'No posted e-invoices'}
+                {isDa ? 'Ingen bogførte købsdokumenter' : 'No posted purchase documents'}
               </p>
               <p className="text-xs text-gray-400 dark:text-gray-500">
                 {isDa
-                  ? 'Når du bogfører en e-faktura i indbakken, vises den her'
-                  : 'When you post an e-invoice from the inbox, it appears here'}
+                  ? 'Bogførte e-fakturaer og manuelt oprettede køb vises her'
+                  : 'Posted e-invoices and manually created purchases appear here'}
               </p>
             </div>
           </CardContent>
@@ -128,6 +138,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                 {sorted.map((ri) => {
                   const isCreditNote =
                     ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
+                  const isManual = ri.source === 'manual';
                   const amount = Number(ri.payableAmount) || 0;
                   const signedAmount = isCreditNote ? -amount : amount;
                   const hasAnyXml = ri.rawXml || ri.responseXml;
@@ -147,9 +158,25 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         )}
                       </TableCell>
                       <TableCell className="font-medium text-gray-900 dark:text-white">
-                        {ri.supplierName}
+                        <span className="inline-flex items-center gap-1.5 flex-wrap">
+                          {ri.supplierName}
+                          {/* Source badge: e-invoice vs. manually created purchase */}
+                          {isManual ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 dark:bg-white/5 dark:text-gray-400">
+                              {isDa ? 'Manuelt' : 'Manual'}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
+                              {isCreditNote
+                                ? (isDa ? 'E-kreditnota' : 'E-credit note')
+                                : (isDa ? 'E-faktura' : 'E-invoice')}
+                            </span>
+                          )}
+                        </span>
                       </TableCell>
-                      <TableCell className="font-mono text-xs">{ri.invoiceNumber}</TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {ri.invoiceNumber || <span className="text-gray-400 dark:text-gray-500">—</span>}
+                      </TableCell>
                       <TableCell className="text-sm">{td(new Date(ri.issueDate))}</TableCell>
                       <TableCell className={cn(
                         'text-right font-semibold tabular-nums',
@@ -158,9 +185,13 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         {tc(signedAmount)}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="text-[10px]">
-                          {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
-                        </Badge>
+                        {isManual ? (
+                          <span className="text-xs text-gray-400 dark:text-gray-500">—</span>
+                        ) : (
+                          <Badge variant="outline" className="text-[10px]">
+                            {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1 flex-wrap">
@@ -206,6 +237,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
             {sorted.map((ri) => {
               const isCreditNote =
                 ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
+              const isManual = ri.source === 'manual';
               const amount = Number(ri.payableAmount) || 0;
               const signedAmount = isCreditNote ? -amount : amount;
               const hasAnyXml = ri.rawXml || ri.responseXml;
@@ -219,23 +251,33 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       <p className="text-sm font-medium truncate text-gray-900 dark:text-white">
                         {ri.supplierName}
                       </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 font-mono">
-                        {ri.invoiceNumber}
-                      </p>
+                      {ri.invoiceNumber && (
+                        <p className="text-xs text-gray-500 dark:text-gray-400 font-mono">
+                          {ri.invoiceNumber}
+                        </p>
+                      )}
                       <div className="flex items-center gap-1 mt-1 flex-wrap">
-                        <Badge className={cn(
-                          'text-[10px] px-1.5 py-0 border-0 gap-1',
-                          isCreditNote
-                            ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300'
-                            : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
-                        )}>
-                          {isCreditNote
-                            ? (isDa ? <><FileMinus className="h-2.5 w-2.5" /> E-kreditnota</> : <><FileMinus className="h-2.5 w-2.5" /> E-credit note</>)
-                            : (isDa ? <><ArrowDownCircle className="h-2.5 w-2.5" /> E-faktura</> : <><ArrowDownCircle className="h-2.5 w-2.5" /> E-invoice</>)}
-                        </Badge>
-                        <Badge variant="outline" className="text-[10px]">
-                          {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
-                        </Badge>
+                        {isManual ? (
+                          <Badge className="text-[10px] px-1.5 py-0 border-0 gap-1 bg-gray-100 text-gray-600 dark:bg-white/5 dark:text-gray-400">
+                            {isDa ? 'Manuelt' : 'Manual'}
+                          </Badge>
+                        ) : (
+                          <Badge className={cn(
+                            'text-[10px] px-1.5 py-0 border-0 gap-1',
+                            isCreditNote
+                              ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300'
+                              : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                          )}>
+                            {isCreditNote
+                              ? (isDa ? <><FileMinus className="h-2.5 w-2.5" /> E-kreditnota</> : <><FileMinus className="h-2.5 w-2.5" /> E-credit note</>)
+                              : (isDa ? <><ArrowDownCircle className="h-2.5 w-2.5" /> E-faktura</> : <><ArrowDownCircle className="h-2.5 w-2.5" /> E-invoice</>)}
+                          </Badge>
+                        )}
+                        {!isManual && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
+                          </Badge>
+                        )}
                         <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
                           {isDa ? 'Bogført' : 'Posted'}
                         </Badge>

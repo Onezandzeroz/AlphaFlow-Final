@@ -262,7 +262,7 @@ const DANISH_CHART_OF_ACCOUNTS: SeedAccount[] = [
   },
   {
     number: '4510',
-    name: 'Udgående moms',
+    name: 'Udgående moms 25%',
     nameEn: 'Output VAT',
     type: 'LIABILITY',
     group: 'OUTPUT_VAT',
@@ -278,7 +278,7 @@ const DANISH_CHART_OF_ACCOUNTS: SeedAccount[] = [
   },
   {
     number: '5410',
-    name: 'Indgående moms',
+    name: 'Indgående moms 25%',
     nameEn: 'Input VAT',
     type: 'ASSET',
     group: 'INPUT_VAT',
