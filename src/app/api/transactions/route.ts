@@ -537,11 +537,15 @@ export const POST = withGuard({
               const absNet = Math.abs(netAmount);
 
               // Expense line — debit (normal) or credit (discount/credit)
+              // For 0% VAT codes (K0/S0), append VAT info to the description
+              // so the VAT context is visible on the line (consistency with
+              // non-zero VAT lines which get a separate VAT line with text).
+              const zeroVatSuffix = vatAmount === 0 && vatCode && vatCode !== 'NONE' ? ' – Moms 0%' : '';
               jeLines.push({
                 accountId: li.accountId,
                 debit: isNegative ? 0 : r2(absNet),
                 credit: isNegative ? r2(absNet) : 0,
-                description: lineDesc,
+                description: `${lineDesc}${zeroVatSuffix}`,
                 vatCode,
                 companyId: ctx.activeCompanyId!,
                 projectId: effectiveProjectId || null,
@@ -644,11 +648,13 @@ export const POST = withGuard({
 
             const solAVatCode: VATCode = bodyVatCode as VATCode || (vatPct === 25 ? 'K25' : vatPct === 12 ? 'K12' : 'K0');
 
+            // For 0% VAT, append VAT info to the expense line description
+            const solAZeroVatSuffix = absVat === 0 && solAVatCode && solAVatCode !== 'NONE' ? ' – Moms 0%' : '';
             jeLines.push({
               accountId: expenseAccount.id,
               debit: isNegative ? 0 : r2(absNet),
               credit: isNegative ? r2(absNet) : 0,
-              description,
+              description: `${description}${solAZeroVatSuffix}`,
               vatCode: solAVatCode,
               companyId: ctx.activeCompanyId!,
               projectId: effectiveProjectId || null,
