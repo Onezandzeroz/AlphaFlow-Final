@@ -1208,22 +1208,70 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
 
             // ── Syntax-highlighted value renderer ────────────────────────
             const renderPrimitiveValue = (value: unknown): React.ReactNode => {
-              if (value === null) {
-                return <span className="text-gray-400 dark:text-gray-500 italic">null</span>;
+              if (value === null || value === undefined) {
+                return <span className="text-gray-400 dark:text-gray-500 italic">—</span>;
               }
-              if (value === undefined) {
-                return <span className="text-gray-400 dark:text-gray-500 italic">undefined</span>;
+              if (value === true) {
+                return <span className="text-gray-700 dark:text-gray-300">{isDanish ? 'Ja' : 'Yes'}</span>;
               }
-              if (typeof value === 'boolean') {
-                return <span className="text-gray-500 dark:text-gray-400">{String(value)}</span>;
+              if (value === false) {
+                return <span className="text-gray-700 dark:text-gray-300">{isDanish ? 'Nej' : 'No'}</span>;
               }
               if (typeof value === 'number') {
-                return <span className="text-teal-600 dark:text-teal-400">{value}</span>;
+                // Format currency-like numbers with thousand separators
+                const formatted = value.toLocaleString(isDanish ? 'da-DK' : 'en-GB');
+                return <span className="text-gray-700 dark:text-gray-300">{formatted}</span>;
               }
               if (typeof value === 'string') {
-                return <span className="text-green-600 dark:text-green-400">&quot;{value}&quot;</span>;
+                // Translate known enum/snake_case values to Danish labels
+                const translated = translateEnumValue(value, isDanish);
+                return <span className="text-gray-700 dark:text-gray-300">{translated}</span>;
               }
-              return <span className="text-gray-600 dark:text-gray-400">{JSON.stringify(value)}</span>;
+              if (typeof value === 'object') {
+                return <span className="text-gray-700 dark:text-gray-300">{JSON.stringify(value)}</span>;
+              }
+              return <span className="text-gray-700 dark:text-gray-300">{String(value)}</span>;
+            };
+
+            // Translate internal enum values (snake_case, camelCase) to
+            // human-readable Danish/English labels so the audit log doesn't
+            // look like code to non-technical users.
+            const translateEnumValue = (value: string, isDa: boolean): string => {
+              const translations: Record<string, { da: string; en: string }> = {
+                // Transaction types
+                cash_receipt: { da: 'Kassekvittering', en: 'Cash receipt' },
+                SALE: { da: 'Salg', en: 'Sale' },
+                PURCHASE: { da: 'Køb', en: 'Purchase' },
+                SALARY: { da: 'Løn', en: 'Salary' },
+                BANK: { da: 'Bank', en: 'Bank' },
+                Z_REPORT: { da: 'Z-rapport', en: 'Z-report' },
+                PRIVATE: { da: 'Privat', en: 'Private' },
+                ADJUSTMENT: { da: 'Justering', en: 'Adjustment' },
+                // Invoice statuses
+                DRAFT: { da: 'Kladde', en: 'Draft' },
+                SENT: { da: 'Sendt', en: 'Sent' },
+                PAID: { da: 'Betalt', en: 'Paid' },
+                CANCELLED: { da: 'Annulleret', en: 'Cancelled' },
+                POSTED: { da: 'Bogført', en: 'Posted' },
+                // VAT codes
+                S25: { da: 'Salg 25% moms', en: 'Sale 25% VAT' },
+                S12: { da: 'Salg 12% moms', en: 'Sale 12% VAT' },
+                S0: { da: 'Salg 0% moms', en: 'Sale 0% VAT' },
+                SEU: { da: 'EU-salg', en: 'EU sale' },
+                K25: { da: 'Køb 25% moms', en: 'Purchase 25% VAT' },
+                K12: { da: 'Køb 12% moms', en: 'Purchase 12% VAT' },
+                K0: { da: 'Køb 0% moms', en: 'Purchase 0% VAT' },
+                KEU: { da: 'EU-køb', en: 'EU purchase' },
+                KUF: { da: 'Import (udenfor EU)', en: 'Import (non-EU)' },
+                NONE: { da: 'Ingen moms', en: 'No VAT' },
+                // Account types
+                ASSET: { da: 'Aktiv', en: 'Asset' },
+                LIABILITY: { da: 'Passiv', en: 'Liability' },
+                EQUITY: { da: 'Egenkapital', en: 'Equity' },
+                REVENUE: { da: 'Omsætning', en: 'Revenue' },
+                EXPENSE: { da: 'Omkostning', en: 'Expense' },
+              };
+              return translations[value]?.[isDa ? 'da' : 'en'] || value;
             };
 
             const isComplexValue = (value: unknown): boolean => {
@@ -1246,7 +1294,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
               if (entries.length === 0) {
                 return (
                   <span className="text-gray-400 dark:text-gray-500 italic text-xs pl-2">
-                    {Array.isArray(data) ? '[]' : '{}'}
+                    {isDanish ? 'Ingen data' : 'No data'}
                   </span>
                 );
               }
@@ -1270,11 +1318,13 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                           <details className="group">
                             <summary className="flex items-center gap-2 cursor-pointer list-none select-none [&::-webkit-details-marker]:hidden">
                               <ChevronRight className="h-3 w-3 text-gray-400 dark:text-gray-500 shrink-0 transition-transform group-open:rotate-90" />
-                              <span className="inline-flex items-center rounded-full bg-gray-200/70 dark:bg-gray-700/50 px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-400 font-mono">
-                                {key}
+                              <span className="inline-flex items-center rounded-full bg-gray-200/70 dark:bg-gray-700/50 px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-400">
+                                {getFieldLabel(key, isDanish ? 'da' : 'en')}
                               </span>
                               <span className="text-xs text-gray-400 dark:text-gray-500">
-                                {isArr ? `[${(value as any[]).length}]` : `{${Object.keys(value as Record<string, any>).length}}`}
+                                {isArr
+                                  ? `${(value as any[]).length} ${isDanish ? 'elementer' : 'items'}`
+                                  : `${Object.keys(value as Record<string, any>).length} ${isDanish ? 'felter' : 'fields'}`}
                               </span>
                             </summary>
                             <div className="mt-1.5">
@@ -1283,10 +1333,10 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                           </details>
                         ) : (
                           <div className="flex items-start gap-3 min-w-0">
-                            <span className="inline-flex items-center shrink-0 rounded-full bg-gray-200/70 dark:bg-gray-700/50 px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-400 font-mono">
-                              {key}
+                            <span className="inline-flex items-center shrink-0 rounded-full bg-gray-200/70 dark:bg-gray-700/50 px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-400">
+                              {getFieldLabel(key, isDanish ? 'da' : 'en')}
                             </span>
-                            <span className="text-xs font-mono break-all leading-relaxed">
+                            <span className="text-xs break-all leading-relaxed">
                               {renderPrimitiveValue(value)}
                             </span>
                           </div>
@@ -1419,9 +1469,9 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                         <Separator className="bg-gray-200/80 dark:bg-gray-700/60" />
                         <div className="rounded-xl bg-gray-50/80 dark:bg-white/[0.03] p-4 space-y-3">
                           <div className="flex items-center gap-2">
-                            <FileJson className="h-3.5 w-3.5 text-gray-400 dark:text-gray-500" />
+                            <FileText className="h-3.5 w-3.5 text-gray-400 dark:text-gray-500" />
                             <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-                              {isDanish ? 'Log-ændringer' : 'Log Changes'}
+                              {isDanish ? 'Ændringer' : 'Changes'}
                             </p>
                           </div>
                           <div>
@@ -1430,7 +1480,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                 {parsed.old && (
                                   <div>
                                     <span className="inline-flex items-center rounded-full bg-red-100 dark:bg-red-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-red-600 dark:text-red-400 mb-2">
-                                      {isDanish ? 'Tidligere' : 'Before'}
+                                      {isDanish ? 'Før' : 'Before'}
                                     </span>
                                     <div className="rounded-lg border border-gray-200/80 dark:border-gray-700/50 overflow-hidden">
                                       {renderKeyValuePairs(parsed.old as Record<string, any>, 0)}
@@ -1440,7 +1490,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                                 {parsed.new && (
                                   <div>
                                     <span className="inline-flex items-center rounded-full bg-green-100 dark:bg-green-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-green-600 dark:text-green-400 mb-2">
-                                      {isDanish ? 'Ny' : 'After'}
+                                      {isDanish ? 'Efter' : 'After'}
                                     </span>
                                     <div className="rounded-lg border border-gray-200/80 dark:border-gray-700/50 overflow-hidden">
                                       {renderKeyValuePairs(parsed.new as Record<string, any>, 0)}
@@ -1465,7 +1515,7 @@ export function AuditLogPage({ user }: AuditLogPageProps) {
                       <Separator className="bg-gray-200/80 dark:bg-gray-700/60" />
                       <div className="rounded-xl bg-gray-50/80 dark:bg-white/[0.03] p-4 space-y-3">
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-                          {isDanish ? 'Metadata' : 'Metadata'}
+                          {isDanish ? 'Tekniske oplysninger' : 'Technical details'}
                         </p>
                         <div className="rounded-lg border border-gray-200/80 dark:border-gray-700/50 overflow-hidden">
                           {renderKeyValuePairs(meta, 0)}
