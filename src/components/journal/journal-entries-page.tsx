@@ -1670,7 +1670,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                 {/* Reference / eksternt bilagsnr. — helper text moved to tooltip */}
                 <div className="space-y-1.5">
                   <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-1">
-                    {isDanish ? 'Eksternt bilagsnr.' : 'External ref.'}
+                    {isDanish ? 'Ref.' : 'Ref.'}
                     <span className="text-gray-400 dark:text-gray-500 text-xs font-normal">({isDanish ? 'valgfrit' : 'optional'})</span>
                     <TooltipProvider>
                       <Tooltip>
@@ -1682,8 +1682,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         <TooltipContent side="top" className="max-w-xs">
                           <p className="text-xs">
                             {isDanish
-                              ? 'Din egen reference (f.eks. leverandørfaktura-nummer). Det fortløbende bilagsnummer tildeles automatisk ved bogføring.'
-                              : 'Your own reference (e.g. supplier invoice number). The sequential voucher number is auto-assigned on posting.'}
+                              ? 'Din egen reference til posteringen, f.eks. leverandørfaktura-nummer eller ordrenr.'
+                              : 'Your own reference for this entry, e.g. supplier invoice number or order no.'}
                           </p>
                         </TooltipContent>
                       </Tooltip>
