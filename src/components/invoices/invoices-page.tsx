@@ -2751,100 +2751,124 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
           </div>
         </CardHeader>
         <CardContent>
-          <div className="space-y-4">
-            {invoiceForm.lineItems.map((item, index) => (
-              <div key={index} className="flex flex-col gap-3 p-4 rounded-lg border border-gray-100/50 dark:border-white/5 bg-gray-50/50 dark:bg-white/[0.02]">
-                <div className="flex flex-wrap gap-3 items-end">
-                  {/* Account selector */}
-                  <div className="w-48 space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">
-                      {language === 'da' ? 'Konto' : 'Account'}
-                    </Label>
-                    <Select
-                      value={item.accountId}
-                      onValueChange={(val) => updateLineItem(index, 'accountId', val)}
-                    >
-                      <SelectTrigger className="h-10 bg-white dark:bg-white/5">
-                        <SelectValue placeholder={language === 'da' ? 'Vælg konto...' : 'Select account...'} />
-                      </SelectTrigger>
-                      <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-64 overflow-y-auto">
-                        {accounts
-                          .filter(a => a.type === 'REVENUE' || a.type === 'EXPENSE')
-                          .sort((a, b) => a.number.localeCompare(b.number))
-                          .map(account => (
-                            <SelectItem key={account.id} value={account.id}>
-                              <span className="font-mono text-xs mr-1">{account.number}</span> {account.name}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {/* Description */}
-                  <div className="flex-1 min-w-[180px] space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">{t('itemDescription')}</Label>
-                    <Input
-                      value={item.description}
-                      onChange={(e) => updateLineItem(index, 'description', e.target.value)}
-                      placeholder={t('itemDescription')}
-                      className="h-10 bg-white dark:bg-white/5"
-                    />
-                  </div>
-                  {/* Quantity */}
-                  <div className="w-20 space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">{t('quantity')}</Label>
-                    <Input
-                      type="number"
-                      min="1"
-                      value={item.quantity}
-                      onChange={(e) => updateLineItem(index, 'quantity', parseFloat(e.target.value) || 0)}
-                      className="h-10 bg-white dark:bg-white/5 text-center"
-                    />
-                  </div>
-                  {/* Unit Price */}
-                  <div className="w-28 space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">{t('unitPrice')}</Label>
-                    <Input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={item.unitPrice || ''}
-                      onChange={(e) => updateLineItem(index, 'unitPrice', parseFloat(e.target.value) || 0)}
-                      className="h-10 bg-white dark:bg-white/5 text-right"
-                    />
-                  </div>
-                  {/* VAT % */}
-                  <div className="w-20 space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">{t('vatPercent')}</Label>
-                    <VATCodeSelect
-                      value={item.vatCode}
-                      onValueChange={(code) => {
-                        updateLineItem(index, 'vatCode', code);
-                        updateLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
-                      }}
-                      direction="output"
-                      triggerClassName="h-10 bg-white dark:bg-white/5"
-                    />
-                  </div>
-                  {/* Amount */}
-                  <div className="w-24 space-y-1">
-                    <Label className="text-xs text-gray-500 dark:text-gray-400">{t('amount')}</Label>
-                    <div className="h-10 px-3 flex items-center justify-end text-sm font-medium text-gray-900 dark:text-white bg-gray-100 dark:bg-gray-700 rounded-md">
-                      {tc(item.quantity * item.unitPrice)}
-                    </div>
-                  </div>
-                  {/* Delete */}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => removeLineItem(index)}
-                    disabled={invoiceForm.lineItems.length === 1}
-                    className="text-gray-400 hover:text-red-500 disabled:opacity-30"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            ))}
+          {/* Table layout so every line shares the same column positions:
+              labels in one header row, columns vertically aligned across
+              lines, description (width:100%) is the flexible column that
+              yields width to other columns so nothing is clipped. Narrow
+              viewports scroll horizontally instead of squishing. */}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[840px]">
+              <thead>
+                <tr className="border-b border-gray-200 dark:border-white/10">
+                  <th className="px-2 pb-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[10rem]">
+                    {language === 'da' ? 'Konto' : 'Account'}
+                  </th>
+                  <th className="px-2 pb-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 w-full">
+                    {t('itemDescription')}
+                  </th>
+                  <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[4rem]">{t('quantity')}</th>
+                  <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[6rem]">{t('unitPrice')}</th>
+                  <th className="px-2 pb-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[7.5rem]">{t('vatPercent')}</th>
+                  <th className="px-2 pb-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 min-w-[7rem]">{t('amount')}</th>
+                  <th className="w-10" aria-hidden="true" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-white/5">
+                {invoiceForm.lineItems.map((item, index) => (
+                  <tr key={index} className="transition-colors hover:bg-gray-50/60 dark:hover:bg-white/[0.02]">
+                    {/* Account */}
+                    <td className="px-2 py-2 align-middle">
+                      <Select
+                        value={item.accountId}
+                        onValueChange={(val) => updateLineItem(index, 'accountId', val)}
+                      >
+                        <SelectTrigger
+                          className="h-10 w-full bg-white dark:bg-white/5"
+                          title={(() => {
+                            const acc = accounts.find(a => a.id === item.accountId);
+                            return acc ? `${acc.number} ${acc.name}` : undefined;
+                          })()}
+                        >
+                          <SelectValue placeholder={language === 'da' ? 'Vælg konto...' : 'Select account...'} />
+                        </SelectTrigger>
+                        <SelectContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-h-64 overflow-y-auto">
+                          {accounts
+                            .filter(a => a.type === 'REVENUE' || a.type === 'EXPENSE')
+                            .sort((a, b) => a.number.localeCompare(b.number))
+                            .map(account => (
+                              <SelectItem key={account.id} value={account.id}>
+                                <span className="font-mono text-xs mr-1">{account.number}</span> {account.name}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </td>
+                    {/* Description — the flexible column (w-full in the header) */}
+                    <td className="px-2 py-2 align-middle">
+                      <Input
+                        value={item.description}
+                        onChange={(e) => updateLineItem(index, 'description', e.target.value)}
+                        placeholder={t('itemDescription')}
+                        className="h-10 w-full bg-white dark:bg-white/5"
+                      />
+                    </td>
+                    {/* Quantity */}
+                    <td className="px-2 py-2 align-middle">
+                      <Input
+                        type="number"
+                        min="1"
+                        value={item.quantity}
+                        onChange={(e) => updateLineItem(index, 'quantity', parseFloat(e.target.value) || 0)}
+                        className="h-10 w-full text-right bg-white dark:bg-white/5 tabular-nums"
+                      />
+                    </td>
+                    {/* Unit Price */}
+                    <td className="px-2 py-2 align-middle">
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={item.unitPrice || ''}
+                        onChange={(e) => updateLineItem(index, 'unitPrice', parseFloat(e.target.value) || 0)}
+                        className="h-10 w-full text-right bg-white dark:bg-white/5 tabular-nums"
+                      />
+                    </td>
+                    {/* VAT % */}
+                    <td className="px-2 py-2 align-middle">
+                      <VATCodeSelect
+                        value={item.vatCode}
+                        onValueChange={(code) => {
+                          updateLineItem(index, 'vatCode', code);
+                          updateLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
+                        }}
+                        direction="output"
+                        triggerClassName="h-10 w-full bg-white dark:bg-white/5"
+                      />
+                    </td>
+                    {/* Amount (read-only) */}
+                    <td className="px-2 py-2 align-middle">
+                      <div className="h-10 px-3 flex items-center justify-end text-sm font-medium tabular-nums text-gray-900 dark:text-white bg-gray-100 dark:bg-gray-700 rounded-md whitespace-nowrap overflow-hidden">
+                        {tc(item.quantity * item.unitPrice)}
+                      </div>
+                    </td>
+                    {/* Delete */}
+                    <td className="px-2 py-2 align-middle text-center">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => removeLineItem(index)}
+                        disabled={invoiceForm.lineItems.length === 1}
+                        className="h-9 w-9 p-0 mx-auto text-gray-400 hover:text-red-500 disabled:opacity-30"
+                        title={language === 'da' ? 'Slet linje' : 'Delete line'}
+                        aria-label={language === 'da' ? 'Slet linje' : 'Delete line'}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
           {/* Totals */}
