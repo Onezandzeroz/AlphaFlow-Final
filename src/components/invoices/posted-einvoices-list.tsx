@@ -880,108 +880,120 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
 
       {/* ── Purchase invoice preview dialog (manual purchases) ── */}
       <Dialog open={!!previewData} onOpenChange={(open) => { if (!open) setPreviewData(null); }}>
-        <DialogContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-w-[800px] w-[95vw] flex flex-col max-h-[90vh] overflow-y-auto">
+        <DialogContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-w-[1100px] w-[95vw] sm:max-w-[1100px] flex flex-col items-center max-h-[90vh] overflow-y-auto">
           {previewLoading ? (
             <div className="flex items-center justify-center py-16">
               <Loader2 className="h-6 w-6 animate-spin text-[#0d9488]" />
             </div>
           ) : previewData && (
             <>
-              <DialogHeader>
-                <DialogTitle className="dark:text-white text-base sm:text-lg">
-                  {previewData.isCreditNote
-                    ? (isDa ? 'Forhåndsvisning af købskreditnota' : 'Purchase credit note preview')
-                    : (isDa ? 'Forhåndsvisning af købsfaktura' : 'Purchase invoice preview')}
-                </DialogTitle>
+              <DialogHeader className="flex-shrink-0 space-y-0 w-full">
+                <div className="flex items-center justify-between gap-2">
+                  <DialogTitle className="dark:text-white text-base sm:text-lg">
+                    {previewData.isCreditNote
+                      ? (isDa ? 'Forhåndsvisning af købskreditnota' : 'Purchase credit note preview')
+                      : (isDa ? 'Forhåndsvisning af købsfaktura' : 'Purchase invoice preview')}
+                  </DialogTitle>
+                </div>
               </DialogHeader>
 
-              {/* Invoice content — matches sales invoice preview style */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-8 bg-white dark:bg-[#1a1f1e]">
-                {/* Header */}
-                <div className="flex justify-between items-start mb-6">
-                  <div>
-                    <h2 className="text-xl font-bold text-gray-900 dark:text-white">{previewData.companyName}</h2>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">CVR: {previewData.companyCvr}</p>
-                  </div>
-                  <div className="text-right">
-                    <h1 className="text-2xl font-bold text-[#0d9488] dark:text-[#2dd4bf]">
-                      {previewData.isCreditNote ? (isDa ? 'KØBSKREDITNOTA' : 'PURCHASE CREDIT NOTE') : (isDa ? 'KØBSFAKTURA' : 'PURCHASE INVOICE')}
-                    </h1>
-                    {previewData.supplierInvoiceNumber && (
-                      <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mt-1">
-                        {isDa ? 'Ref. nr.' : 'Ref. no.'}: {previewData.supplierInvoiceNumber}
-                      </p>
-                    )}
-                    <p className="text-sm text-gray-500 dark:text-gray-400">{td(new Date(previewData.date))}</p>
-                  </div>
-                </div>
-
-                {/* Køber / Leverandør */}
-                <div className="grid grid-cols-2 gap-8 mb-6">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Køber' : 'Buyer'}</p>
-                    <p className="font-semibold text-gray-900 dark:text-white">{previewData.companyName}</p>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">CVR: {previewData.companyCvr}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Leverandør' : 'Supplier'}</p>
-                    <p className="font-semibold text-gray-900 dark:text-white">{previewData.supplierName}</p>
-                    {previewData.supplierInvoiceNumber && (
-                      <p className="text-sm text-gray-500 dark:text-gray-400">{isDa ? 'Ref. nr.' : 'Ref. no.'}: {previewData.supplierInvoiceNumber}</p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Lines table */}
-                <div className="mb-6">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200 dark:border-gray-700">
-                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Konto' : 'Account'}</th>
-                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Kontonavn' : 'Account name'}</th>
-                        <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Debet' : 'Debit'}</th>
-                        <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Kredit' : 'Credit'}</th>
-                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Moms' : 'VAT'}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {previewData.lines.map((line, idx) => (
-                        <tr key={idx} className="border-b border-gray-100 dark:border-gray-700/50">
-                          <td className="py-2 px-1 font-mono text-xs text-gray-600 dark:text-gray-400">{line.accountNumber || '—'}</td>
-                          <td className="py-2 px-1 text-gray-700 dark:text-gray-300">{line.accountName || line.description || '—'}</td>
-                          <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.debit ? tc(line.debit) : '—'}</td>
-                          <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.credit ? tc(line.credit) : '—'}</td>
-                          <td className="py-2 px-1 text-xs text-gray-500 dark:text-gray-400">{line.vatCode && line.vatCode !== 'NONE' ? line.vatCode : '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Totals */}
-                <div className="flex justify-end mb-6">
-                  <div className="w-64 space-y-1.5">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Subtotal (exkl. moms)' : 'Subtotal (excl. VAT)'}</span>
-                      <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.subtotal)}</span>
+              {/* Receipt-style content — 800px wide (same as sales invoice preview) */}
+              <div className="flex justify-center py-2">
+                <div style={{ width: '800px' }}>
+                  <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-8 bg-white dark:bg-[#1a1f1e]">
+                    {/* Header */}
+                    <div className="flex justify-between items-start mb-6">
+                      <div>
+                        <h2 className="text-xl font-bold text-gray-900 dark:text-white">{previewData.companyName}</h2>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">CVR: {previewData.companyCvr}</p>
+                      </div>
+                      <div className="text-right">
+                        <h1 className="text-2xl font-bold text-[#0d9488] dark:text-[#2dd4bf]">
+                          {previewData.isCreditNote ? (isDa ? 'KØBSKREDITNOTA' : 'PURCHASE CREDIT NOTE') : (isDa ? 'KØBSFAKTURA' : 'PURCHASE INVOICE')}
+                        </h1>
+                        {previewData.supplierInvoiceNumber && (
+                          <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mt-1">
+                            {isDa ? 'Ref. nr.' : 'Ref. no.'}: {previewData.supplierInvoiceNumber}
+                          </p>
+                        )}
+                        <p className="text-sm text-gray-500 dark:text-gray-400">{td(new Date(previewData.date))}</p>
+                      </div>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Moms' : 'VAT'}</span>
-                      <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.vatTotal)}</span>
-                    </div>
-                    <div className="border-t border-gray-200 dark:border-gray-700 pt-1.5 flex justify-between">
-                      <span className="font-bold text-gray-900 dark:text-white">{isDa ? 'Total' : 'Total'}</span>
-                      <span className="font-bold text-lg text-[#0d9488] dark:text-[#2dd4bf] tabular-nums">{tc(previewData.total)}</span>
-                    </div>
-                    {previewData.currency !== 'DKK' && (
-                      <p className="text-xs text-gray-400 dark:text-gray-500 pt-1">{isDa ? 'Alle beløb i DKK' : 'All amounts in DKK'}</p>
-                    )}
-                  </div>
-                </div>
 
-                {/* Footer */}
-                <div className="border-t border-gray-200 dark:border-gray-700 pt-4 text-center">
-                  <p className="text-xs text-gray-400 dark:text-gray-500">AlphaFlow Regnskab & Bogføring</p>
+                    {/* Leverandør info — receipt style: supplier is the "seller", tenant is the "buyer" */}
+                    <div className="grid grid-cols-2 gap-8 mb-6">
+                      <div>
+                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Leverandør' : 'Supplier'}</p>
+                        <p className="font-semibold text-gray-900 dark:text-white">{previewData.supplierName}</p>
+                        {previewData.supplierInvoiceNumber && (
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{isDa ? 'Fakturanr.' : 'Invoice no.'}: {previewData.supplierInvoiceNumber}</p>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Køber' : 'Buyer'}</p>
+                        <p className="font-semibold text-gray-900 dark:text-white">{previewData.companyName}</p>
+                        <p className="text-sm text-gray-500 dark:text-gray-400">CVR: {previewData.companyCvr}</p>
+                      </div>
+                    </div>
+
+                    {/* Beskrivelse */}
+                    {previewData.description && (
+                      <div className="mb-6">
+                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-1">{isDa ? 'Beskrivelse' : 'Description'}</p>
+                        <p className="text-sm text-gray-700 dark:text-gray-300">{previewData.description}</p>
+                      </div>
+                    )}
+
+                    {/* Lines table — receipt style */}
+                    <div className="mb-6">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-gray-200 dark:border-gray-700">
+                            <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Konto' : 'Account'}</th>
+                            <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Beskrivelse' : 'Description'}</th>
+                            <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Debet' : 'Debit'}</th>
+                            <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Kredit' : 'Credit'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {previewData.lines.map((line, idx) => (
+                            <tr key={idx} className="border-b border-gray-100 dark:border-gray-700/50">
+                              <td className="py-2 px-1 font-mono text-xs text-gray-600 dark:text-gray-400">{line.accountNumber || '—'}</td>
+                              <td className="py-2 px-1 text-gray-700 dark:text-gray-300">{line.description || line.accountName || '—'}</td>
+                              <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.debit ? tc(line.debit) : '—'}</td>
+                              <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.credit ? tc(line.credit) : '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Totals — receipt style */}
+                    <div className="flex justify-end mb-6">
+                      <div className="w-64 space-y-1.5">
+                        <div className="flex justify-between text-sm">
+                          <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Subtotal (exkl. moms)' : 'Subtotal (excl. VAT)'}</span>
+                          <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.subtotal)}</span>
+                        </div>
+                        <div className="flex justify-between text-sm">
+                          <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Moms' : 'VAT'}</span>
+                          <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.vatTotal)}</span>
+                        </div>
+                        <div className="border-t border-gray-200 dark:border-gray-700 pt-1.5 flex justify-between">
+                          <span className="font-bold text-gray-900 dark:text-white">{isDa ? 'Total' : 'Total'}</span>
+                          <span className="font-bold text-lg text-[#0d9488] dark:text-[#2dd4bf] tabular-nums">{tc(previewData.total)}</span>
+                        </div>
+                        {previewData.currency !== 'DKK' && (
+                          <p className="text-xs text-gray-400 dark:text-gray-500 pt-1">{isDa ? 'Alle beløb i DKK' : 'All amounts in DKK'}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Footer */}
+                    <div className="border-t border-gray-200 dark:border-gray-700 pt-4 text-center">
+                      <p className="text-xs text-gray-400 dark:text-gray-500">AlphaFlow Regnskab & Bogføring</p>
+                    </div>
+                  </div>
                 </div>
               </div>
             </>
