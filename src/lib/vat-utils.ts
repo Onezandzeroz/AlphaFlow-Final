@@ -270,7 +270,7 @@ export async function enrichTransactionsWithVAT(
     date: string | Date;
   }>,
   companyId: string,
-): Promise<Map<string, { vatAmount: number; vatCode: string | null; vatRate: number; bankReconciled: boolean }>> {
+): Promise<Map<string, { vatAmount: number; vatCode: string | null; vatRate: number; bankReconciled: boolean; grossAmount: number | null }>> {
   const txIds = transactions.filter(t => !t.id.startsWith('inv-')).map(t => t.id);
 
   if (txIds.length === 0) return new Map();
@@ -299,7 +299,7 @@ export async function enrichTransactionsWithVAT(
     },
   });
 
-  const result = new Map<string, { vatAmount: number; vatCode: string | null; vatRate: number; bankReconciled: boolean }>();
+  const result = new Map<string, { vatAmount: number; vatCode: string | null; vatRate: number; bankReconciled: boolean; grossAmount: number | null }>();
 
   for (const je of journalEntries) {
     if (!je.reference?.startsWith('TX-')) continue;
@@ -308,6 +308,7 @@ export async function enrichTransactionsWithVAT(
     let vatCode: string | null = null;
     let vatRate = 0;
     let bankReconciled = false;
+    let grossAmount: number | null = null;
 
     for (const line of je.lines) {
       const group = line.account?.group as AccountGroup | undefined;
@@ -329,6 +330,17 @@ export async function enrichTransactionsWithVAT(
       if (line.bankMatches && line.bankMatches.length > 0) {
         bankReconciled = true;
       }
+
+      // Gross amount = the bank/creditor line (the payment line).
+      // This is the actual brutto amount the user paid (net + VAT),
+      // and is correct even for mixed-rate purchases where vatPercent
+      // alone can't compute the right gross.
+      if (group === 'CASH' || group === 'BANK') {
+        const lineAmount = (Number(line.debit) || 0) - (Number(line.credit) || 0);
+        if (Math.abs(lineAmount) > 0.005) {
+          grossAmount = Math.round(Math.abs(lineAmount) * 100) / 100;
+        }
+      }
     }
 
     // Always add an entry (even if vatAmount is 0) so the caller can read
@@ -339,7 +351,7 @@ export async function enrichTransactionsWithVAT(
         `TX-${t.id}` === je.reference
     );
     if (matchingTx) {
-      result.set(matchingTx.id, { vatAmount, vatCode, vatRate, bankReconciled });
+      result.set(matchingTx.id, { vatAmount, vatCode, vatRate, bankReconciled, grossAmount });
     }
   }
 

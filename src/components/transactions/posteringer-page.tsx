@@ -34,6 +34,7 @@ interface PurchaseTransaction {
   amountDKK?: number | string | null;
   vatPercent?: number | string | null;
   supplierInvoiceNumber?: string | null;
+  grossAmount?: number | null;
   currency?: string | null;
   description: string;
   documentType?: string | null;
@@ -62,12 +63,12 @@ function manualPurchaseToUnified(t: PurchaseTransaction): ReceivedInvoice {
   const isCreditNote = t.documentType === 'PURCHASE_CREDIT_NOTE';
   const raw = t.amountDKK != null ? Number(t.amountDKK) : Number(t.amount);
   const net = Math.abs(isNaN(raw) ? 0 : raw);
-  // Gross = net × (1 + VAT%) — Transaction.amount stores NET, and the list
-  // shows GROSS (brutto) to match what the user sees on the physical invoice,
-  // what appears on the bank statement, and what e-invoices display
-  // (payableAmount). Display-only — no calculations are affected.
-  const vatPct = t.vatPercent != null ? Number(t.vatPercent) : 0;
-  const gross = net * (1 + (isNaN(vatPct) ? 0 : vatPct) / 100);
+  // Gross amount: prefer the authoritative grossAmount from the JE's
+  // bank/creditor line (correct for mixed-rate purchases). Fall back to
+  // net × (1 + VAT%) only if grossAmount is not available.
+  const gross = t.grossAmount != null
+    ? Math.abs(Number(t.grossAmount))
+    : net * (1 + (isNaN(Number(t.vatPercent)) ? 0 : Number(t.vatPercent)) / 100);
   return {
     id: `manual-${t.id}`,
     invoiceNumber: t.supplierInvoiceNumber || '',

@@ -172,6 +172,10 @@ export const GET = withGuard({
               : null,
             // Bank reconciliation status from the enrichment map
             bankReconciled: jeVAT?.bankReconciled ?? false,
+            // Gross amount (brutto) from the JE's bank/creditor line —
+            // correct for mixed-rate purchases where vatPercent alone can't
+            // compute the right gross. Used by the purchase list stat cards.
+            grossAmount: jeVAT?.grossAmount ?? null,
           };
         });
         return NextResponse.json({ transactions: enriched });
