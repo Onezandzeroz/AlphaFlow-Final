@@ -195,37 +195,44 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
 
   // ── Row actions (mirrors the sales invoice list) ──
 
-  // Jump to the journal — deep-link with ?highlight={journalEntryId} when known
+  // Jump to the journal — deep-link with ?highlight={journalEntryId} when known.
+  // Kept for the "more actions" dropdown; the Eye button on manual rows now
+  // opens the purchase PDF instead.
   const handleViewJournalEntry = (ri: ReceivedInvoice) => {
     window.location.href = ri.journalEntryId
       ? `/journal?highlight=${encodeURIComponent(ri.journalEntryId)}`
       : '/journal';
   };
 
+  // The manual row's id is `manual-{transactionId}` (PosteringerPage adds
+  // the prefix to keep React keys unique vs. e-invoice cuids). Strip it
+  // to recover the real Transaction id used by /api/transactions/[id]/pdf.
+  const realTransactionId = (ri: ReceivedInvoice) => ri.id.replace(/^manual-/, '');
+
   // View details: e-invoices open the XML dialog (existing behavior);
-  // manual purchases link to the journal entry behind the posting.
+  // manual purchases open the generated purchase PDF in a new tab.
   const handleView = (ri: ReceivedInvoice) => {
     if (ri.source === 'manual') {
-      handleViewJournalEntry(ri);
+      window.open(`/api/transactions/${realTransactionId(ri)}/pdf`, '_blank');
     } else if (ri.rawXml || ri.responseXml) {
       setXmlDialogInvoice(ri);
     }
   };
 
-  // Download: manual rows download the attached receipt image;
-  // e-invoices download the raw XML (fallback: response XML).
+  // Download: manual rows download the generated purchase PDF (server
+  // renders it on demand via /api/transactions/[id]/pdf); e-invoices
+  // download the raw XML (fallback: response XML).
   const handleDownload = async (ri: ReceivedInvoice) => {
     const isManual = ri.source === 'manual';
     try {
       setDownloadingId(ri.id);
       if (isManual) {
-        if (!ri.receiptImage) return;
-        const res = await fetch(`/api/receipts/${ri.receiptImage}`);
-        if (!res.ok) throw new Error(`Receipt fetch failed: ${res.status}`);
+        const res = await fetch(`/api/transactions/${realTransactionId(ri)}/pdf`);
+        if (!res.ok) throw new Error(`PDF fetch failed: ${res.status}`);
         const blob = await res.blob();
-        const filename = ri.receiptImage.split('/').pop() || 'kvittering';
+        const filename = `købsfaktura-${ri.invoiceNumber || ri.id}.pdf`;
         triggerBlobDownload(blob, filename);
-        toast.info(isDa ? 'Kvittering downloadet' : 'Receipt downloaded', { description: filename });
+        toast.info(isDa ? 'PDF downloadet' : 'PDF downloaded', { description: filename });
       } else {
         const xml = ri.rawXml || ri.responseXml;
         if (!xml) return;
@@ -384,14 +391,12 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                   const signedAmount = signedAmountOf(ri);
                   const hasAnyXml = ri.rawXml || ri.responseXml;
                   const eyeTitle = isManual
-                    ? (isDa ? 'Se journalpostering' : 'View journal entry')
+                    ? (isDa ? 'Forhåndsvis købsfaktura' : 'Preview purchase invoice')
                     : hasAnyXml
                       ? (isDa ? 'Vis detaljer' : 'View details')
                       : (isDa ? 'Ingen XML tilgængelig' : 'No XML available');
                   const downloadTitle = isManual
-                    ? (ri.receiptImage
-                        ? (isDa ? 'Download kvittering' : 'Download receipt')
-                        : (isDa ? 'Ingen kvittering' : 'No receipt'))
+                    ? (isDa ? 'Download PDF' : 'Download PDF')
                     : (hasAnyXml
                         ? (isDa ? 'Download XML' : 'Download XML')
                         : (isDa ? 'Ingen XML tilgængelig' : 'No XML available'));
@@ -471,7 +476,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">
-                          {/* View: XML dialog (e-invoices) / journal (manual) */}
+                          {/* View: XML dialog (e-invoices) / purchase PDF (manual) */}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -483,13 +488,13 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           >
                             <Eye className="h-4 w-4" />
                           </Button>
-                          {/* Download: receipt image (manual) / XML (e-invoice) */}
+                          {/* Download: purchase PDF (manual) / XML (e-invoice) */}
                           <Button
                             variant="ghost"
                             size="sm"
                             className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
                             onClick={() => handleDownload(ri)}
-                            disabled={downloadingId === ri.id || (isManual ? !ri.receiptImage : !hasAnyXml)}
+                            disabled={downloadingId === ri.id || (!isManual && !hasAnyXml)}
                             title={downloadTitle}
                             aria-label={downloadTitle}
                           >
@@ -544,14 +549,12 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
               const signedAmount = signedAmountOf(ri);
               const hasAnyXml = ri.rawXml || ri.responseXml;
               const eyeTitle = isManual
-                ? (isDa ? 'Se journalpostering' : 'View journal entry')
+                ? (isDa ? 'Forhåndsvis købsfaktura' : 'Preview purchase invoice')
                 : hasAnyXml
                   ? (isDa ? 'Vis detaljer' : 'View details')
                   : (isDa ? 'Ingen XML tilgængelig' : 'No XML available');
               const downloadTitle = isManual
-                ? (ri.receiptImage
-                    ? (isDa ? 'Download kvittering' : 'Download receipt')
-                    : (isDa ? 'Ingen kvittering' : 'No receipt'))
+                ? (isDa ? 'Download PDF' : 'Download PDF')
                 : (hasAnyXml
                     ? (isDa ? 'Download XML' : 'Download XML')
                     : (isDa ? 'Ingen XML tilgængelig' : 'No XML available'));
@@ -636,7 +639,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       size="sm"
                       className="h-7 w-7 p-0 text-gray-400 hover:text-[#0d9488]"
                       onClick={() => handleDownload(ri)}
-                      disabled={downloadingId === ri.id || (isManual ? !ri.receiptImage : !hasAnyXml)}
+                      disabled={downloadingId === ri.id || (!isManual && !hasAnyXml)}
                       title={downloadTitle}
                       aria-label={downloadTitle}
                     >
