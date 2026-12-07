@@ -239,80 +239,15 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
   // manual purchases open the generated purchase PDF in a new tab.
   const handleView = async (ri: ReceivedInvoice) => {
     if (ri.source === 'manual') {
-      // Fetch purchase data for in-dialog preview (like sales invoice preview)
+      // Fetch purchase data from the dedicated preview endpoint
+      // (uses the same JE lookup logic as the PDF route — correct TX-<id8> reference)
       setPreviewLoading(true);
       try {
         const txId = realTransactionId(ri);
-        const res = await fetch(`/api/transactions/${txId}/pdf`);
-        if (!res.ok) throw new Error('Failed to fetch');
-        // The API returns a PDF — we need JSON data instead. Fetch the transaction data.
-        const dataRes = await fetch(`/api/transactions?type=PURCHASE`);
-        if (!dataRes.ok) throw new Error('Failed to fetch transactions');
-        const dataBody = await dataRes.json();
-        const tx = (dataBody.transactions || []).find((t: Record<string, unknown>) => t.id === txId);
-        if (!tx) throw new Error('Transaction not found');
-
-        // Fetch journal entry lines for this transaction
-        let lines: PurchasePreviewLine[] = [];
-        let companyName = '';
-        let companyCvr = '';
-        try {
-          const jeRes = await fetch(`/api/journal-entries?reference=TX-${txId.slice(-8)}`);
-          if (jeRes.ok) {
-            const jeBody = await jeRes.json();
-            const entries = jeBody.journalEntries || jeBody.entries || [];
-            if (entries.length > 0) {
-              const je = entries[0];
-              lines = (je.lines || []).map((l: Record<string, unknown>) => ({
-                accountNumber: (l.account as Record<string, unknown>)?.number as string || l.accountId as string || '',
-                accountName: (l.account as Record<string, unknown>)?.name as string || '',
-                debit: Number(l.debit) || 0,
-                credit: Number(l.credit) || 0,
-                vatCode: (l.vatCode as string) || null,
-                description: (l.description as string) || null,
-              }));
-            }
-          }
-        } catch { /* JE fetch is best-effort */ }
-
-        // Get company info from the transaction's company
-        try {
-          const companyRes = await fetch('/api/company');
-          if (companyRes.ok) {
-            const companyBody = await companyRes.json();
-            companyName = companyBody.company?.name || '';
-            companyCvr = companyBody.company?.cvrNumber || '';
-          }
-        } catch { /* best-effort */ }
-
-        const netAmount = Number(tx.amountDKK ?? tx.amount) || 0;
-        const vatPct = Number(tx.vatPercent) || 0;
-        const isCreditNote = tx.documentType === 'PURCHASE_CREDIT_NOTE' || netAmount < 0;
-        const absNet = Math.abs(netAmount);
-        const vatTotal = absNet * vatPct / 100;
-        const total = absNet + vatTotal;
-
-        setPreviewData({
-          supplierName: tx.description || '',
-          supplierInvoiceNumber: tx.supplierInvoiceNumber || null,
-          date: tx.date,
-          description: tx.description || '',
-          currency: tx.currency || 'DKK',
-          isCreditNote,
-          lines: lines.length > 0 ? lines : [{
-            accountNumber: '',
-            accountName: tx.description || '',
-            debit: isCreditNote ? 0 : absNet + vatTotal,
-            credit: isCreditNote ? absNet + vatTotal : 0,
-            vatCode: null,
-            description: null,
-          }],
-          subtotal: absNet,
-          vatTotal,
-          total: absNet + vatTotal,
-          companyName,
-          companyCvr,
-        });
+        const res = await fetch(`/api/transactions/${txId}/preview`);
+        if (!res.ok) throw new Error('Failed to fetch preview');
+        const data = await res.json();
+        setPreviewData(data);
       } catch {
         // Fallback: open PDF in new tab if data fetch fails
         window.open(`/api/transactions/${realTransactionId(ri)}/pdf`, '_blank');
