@@ -56,6 +56,30 @@ import {
   X,
 } from 'lucide-react';
 
+// Preview data for manual purchase invoices (fetched from /api/transactions/[id]/pdf data)
+interface PurchasePreviewLine {
+  accountNumber: string;
+  accountName: string;
+  debit: number;
+  credit: number;
+  vatCode?: string | null;
+  description?: string | null;
+}
+interface PurchasePreviewData {
+  supplierName: string;
+  supplierInvoiceNumber?: string | null;
+  date: string;
+  description: string;
+  currency: string;
+  isCreditNote: boolean;
+  lines: PurchasePreviewLine[];
+  subtotal: number;
+  vatTotal: number;
+  total: number;
+  companyName: string;
+  companyCvr: string;
+}
+
 export interface ReceivedInvoice {
   id: string;
   invoiceNumber: string;
@@ -134,6 +158,8 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
 
   // State for the XML dialog — when set, shows a modal with Raw XML + Response XML
   const [xmlDialogInvoice, setXmlDialogInvoice] = useState<ReceivedInvoice | null>(null);
+  const [previewData, setPreviewData] = useState<PurchasePreviewData | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   // Search + status filter (same pattern as the sales invoice list)
   const [searchQuery, setSearchQuery] = useState('');
@@ -211,9 +237,88 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
 
   // View details: e-invoices open the XML dialog (existing behavior);
   // manual purchases open the generated purchase PDF in a new tab.
-  const handleView = (ri: ReceivedInvoice) => {
+  const handleView = async (ri: ReceivedInvoice) => {
     if (ri.source === 'manual') {
-      window.open(`/api/transactions/${realTransactionId(ri)}/pdf`, '_blank');
+      // Fetch purchase data for in-dialog preview (like sales invoice preview)
+      setPreviewLoading(true);
+      try {
+        const txId = realTransactionId(ri);
+        const res = await fetch(`/api/transactions/${txId}/pdf`);
+        if (!res.ok) throw new Error('Failed to fetch');
+        // The API returns a PDF — we need JSON data instead. Fetch the transaction data.
+        const dataRes = await fetch(`/api/transactions?type=PURCHASE`);
+        if (!dataRes.ok) throw new Error('Failed to fetch transactions');
+        const dataBody = await dataRes.json();
+        const tx = (dataBody.transactions || []).find((t: Record<string, unknown>) => t.id === txId);
+        if (!tx) throw new Error('Transaction not found');
+
+        // Fetch journal entry lines for this transaction
+        let lines: PurchasePreviewLine[] = [];
+        let companyName = '';
+        let companyCvr = '';
+        try {
+          const jeRes = await fetch(`/api/journal-entries?reference=TX-${txId.slice(-8)}`);
+          if (jeRes.ok) {
+            const jeBody = await jeRes.json();
+            const entries = jeBody.journalEntries || jeBody.entries || [];
+            if (entries.length > 0) {
+              const je = entries[0];
+              lines = (je.lines || []).map((l: Record<string, unknown>) => ({
+                accountNumber: (l.account as Record<string, unknown>)?.number as string || l.accountId as string || '',
+                accountName: (l.account as Record<string, unknown>)?.name as string || '',
+                debit: Number(l.debit) || 0,
+                credit: Number(l.credit) || 0,
+                vatCode: (l.vatCode as string) || null,
+                description: (l.description as string) || null,
+              }));
+            }
+          }
+        } catch { /* JE fetch is best-effort */ }
+
+        // Get company info from the transaction's company
+        try {
+          const companyRes = await fetch('/api/company');
+          if (companyRes.ok) {
+            const companyBody = await companyRes.json();
+            companyName = companyBody.company?.name || '';
+            companyCvr = companyBody.company?.cvrNumber || '';
+          }
+        } catch { /* best-effort */ }
+
+        const netAmount = Number(tx.amountDKK ?? tx.amount) || 0;
+        const vatPct = Number(tx.vatPercent) || 0;
+        const isCreditNote = tx.documentType === 'PURCHASE_CREDIT_NOTE' || netAmount < 0;
+        const absNet = Math.abs(netAmount);
+        const vatTotal = absNet * vatPct / 100;
+        const total = absNet + vatTotal;
+
+        setPreviewData({
+          supplierName: tx.description || '',
+          supplierInvoiceNumber: tx.supplierInvoiceNumber || null,
+          date: tx.date,
+          description: tx.description || '',
+          currency: tx.currency || 'DKK',
+          isCreditNote,
+          lines: lines.length > 0 ? lines : [{
+            accountNumber: '',
+            accountName: tx.description || '',
+            debit: isCreditNote ? 0 : absNet + vatTotal,
+            credit: isCreditNote ? absNet + vatTotal : 0,
+            vatCode: null,
+            description: null,
+          }],
+          subtotal: absNet,
+          vatTotal,
+          total: absNet + vatTotal,
+          companyName,
+          companyCvr,
+        });
+      } catch {
+        // Fallback: open PDF in new tab if data fetch fails
+        window.open(`/api/transactions/${realTransactionId(ri)}/pdf`, '_blank');
+      } finally {
+        setPreviewLoading(false);
+      }
     } else if (ri.rawXml || ri.responseXml) {
       setXmlDialogInvoice(ri);
     }
@@ -767,6 +872,117 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                     {isDa ? 'Ingen XML tilgængelig for denne faktura.' : 'No XML available for this invoice.'}
                   </p>
                 )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Purchase invoice preview dialog (manual purchases) ── */}
+      <Dialog open={!!previewData} onOpenChange={(open) => { if (!open) setPreviewData(null); }}>
+        <DialogContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740] max-w-[800px] w-[95vw] flex flex-col max-h-[90vh] overflow-y-auto">
+          {previewLoading ? (
+            <div className="flex items-center justify-center py-16">
+              <Loader2 className="h-6 w-6 animate-spin text-[#0d9488]" />
+            </div>
+          ) : previewData && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="dark:text-white text-base sm:text-lg">
+                  {previewData.isCreditNote
+                    ? (isDa ? 'Forhåndsvisning af købskreditnota' : 'Purchase credit note preview')
+                    : (isDa ? 'Forhåndsvisning af købsfaktura' : 'Purchase invoice preview')}
+                </DialogTitle>
+              </DialogHeader>
+
+              {/* Invoice content — matches sales invoice preview style */}
+              <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-8 bg-white dark:bg-[#1a1f1e]">
+                {/* Header */}
+                <div className="flex justify-between items-start mb-6">
+                  <div>
+                    <h2 className="text-xl font-bold text-gray-900 dark:text-white">{previewData.companyName}</h2>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">CVR: {previewData.companyCvr}</p>
+                  </div>
+                  <div className="text-right">
+                    <h1 className="text-2xl font-bold text-[#0d9488] dark:text-[#2dd4bf]">
+                      {previewData.isCreditNote ? (isDa ? 'KØBSKREDITNOTA' : 'PURCHASE CREDIT NOTE') : (isDa ? 'KØBSFAKTURA' : 'PURCHASE INVOICE')}
+                    </h1>
+                    {previewData.supplierInvoiceNumber && (
+                      <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mt-1">
+                        {isDa ? 'Ref. nr.' : 'Ref. no.'}: {previewData.supplierInvoiceNumber}
+                      </p>
+                    )}
+                    <p className="text-sm text-gray-500 dark:text-gray-400">{td(new Date(previewData.date))}</p>
+                  </div>
+                </div>
+
+                {/* Køber / Leverandør */}
+                <div className="grid grid-cols-2 gap-8 mb-6">
+                  <div>
+                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Køber' : 'Buyer'}</p>
+                    <p className="font-semibold text-gray-900 dark:text-white">{previewData.companyName}</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">CVR: {previewData.companyCvr}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Leverandør' : 'Supplier'}</p>
+                    <p className="font-semibold text-gray-900 dark:text-white">{previewData.supplierName}</p>
+                    {previewData.supplierInvoiceNumber && (
+                      <p className="text-sm text-gray-500 dark:text-gray-400">{isDa ? 'Ref. nr.' : 'Ref. no.'}: {previewData.supplierInvoiceNumber}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Lines table */}
+                <div className="mb-6">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-gray-200 dark:border-gray-700">
+                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Konto' : 'Account'}</th>
+                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Kontonavn' : 'Account name'}</th>
+                        <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Debet' : 'Debit'}</th>
+                        <th className="text-right py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Kredit' : 'Credit'}</th>
+                        <th className="text-left py-2 px-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">{isDa ? 'Moms' : 'VAT'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewData.lines.map((line, idx) => (
+                        <tr key={idx} className="border-b border-gray-100 dark:border-gray-700/50">
+                          <td className="py-2 px-1 font-mono text-xs text-gray-600 dark:text-gray-400">{line.accountNumber || '—'}</td>
+                          <td className="py-2 px-1 text-gray-700 dark:text-gray-300">{line.accountName || line.description || '—'}</td>
+                          <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.debit ? tc(line.debit) : '—'}</td>
+                          <td className="py-2 px-1 text-right tabular-nums text-gray-700 dark:text-gray-300">{line.credit ? tc(line.credit) : '—'}</td>
+                          <td className="py-2 px-1 text-xs text-gray-500 dark:text-gray-400">{line.vatCode && line.vatCode !== 'NONE' ? line.vatCode : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Totals */}
+                <div className="flex justify-end mb-6">
+                  <div className="w-64 space-y-1.5">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Subtotal (exkl. moms)' : 'Subtotal (excl. VAT)'}</span>
+                      <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.subtotal)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">{isDa ? 'Moms' : 'VAT'}</span>
+                      <span className="tabular-nums text-gray-700 dark:text-gray-300">{tc(previewData.vatTotal)}</span>
+                    </div>
+                    <div className="border-t border-gray-200 dark:border-gray-700 pt-1.5 flex justify-between">
+                      <span className="font-bold text-gray-900 dark:text-white">{isDa ? 'Total' : 'Total'}</span>
+                      <span className="font-bold text-lg text-[#0d9488] dark:text-[#2dd4bf] tabular-nums">{tc(previewData.total)}</span>
+                    </div>
+                    {previewData.currency !== 'DKK' && (
+                      <p className="text-xs text-gray-400 dark:text-gray-500 pt-1">{isDa ? 'Alle beløb i DKK' : 'All amounts in DKK'}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="border-t border-gray-200 dark:border-gray-700 pt-4 text-center">
+                  <p className="text-xs text-gray-400 dark:text-gray-500">AlphaFlow Regnskab & Bogføring</p>
+                </div>
               </div>
             </>
           )}
