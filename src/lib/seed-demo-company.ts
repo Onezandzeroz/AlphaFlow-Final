@@ -495,6 +495,7 @@ interface JESeed {
   description: string
   reference?: string
   status: JournalEntryStatus
+  cancelled?: boolean
   lines: JELineSeed[]
 }
 
@@ -530,7 +531,7 @@ function calcQuarterlyInputVat(_year: number, quarter: number): number {
  * Payment JEs are created for PAID invoices whose payment date has passed.
  */
 function shouldHavePaymentJE(year: number, month: number, idx: number): boolean {
-  // CANCELLED: no JE at all
+  // CANCELLED: no payment JE (invoice was reversed, never paid)
   if (year === PREV_YEAR && month === 6 && idx === 1) return false
   // DRAFT: no JE at all
   if (year === CURRENT_YEAR && month === CURRENT_MONTH && idx === 0) return false
@@ -548,9 +549,8 @@ function shouldHavePaymentJE(year: number, month: number, idx: number): boolean 
  * All non-DRAFT, non-CANCELLED invoices get a revenue JE.
  */
 function shouldHaveRevenueJE(year: number, month: number, idx: number): boolean {
-  if (year === PREV_YEAR && month === 6 && idx === 1) return false // CANCELLED
   if (year === CURRENT_YEAR && month === CURRENT_MONTH && idx === 0) return false // DRAFT
-  return true
+  return true // ALL others including CANCELLED (they were originally booked)
 }
 
 /**
@@ -670,18 +670,39 @@ function buildJournalEntries(
         const invoiceNumber = invRef(revenueKey)
         const customer = CONTACT_DATA[item.customerIdx]
         const day = 5 + i * 10
+        const isCancelledInvoice = year === PREV_YEAR && m === 6 && i === 1
 
         entries.push({
           date: d(year, m, day),
           description: `Faktura ${customer.name} – ${item.serviceDesc} ${MONTH_NAMES[m - 1]} ${year}`,
           reference: invoiceNumber,
           status: 'POSTED',
+          cancelled: isCancelledInvoice,
           lines: [
             { accountNumber: '1200', debit: item.gross, credit: 0, vatCode: 'NONE', description: `Tilgodehavende fra ${customer.name}` },
             { accountNumber: '4100', debit: 0, credit: item.net, vatCode: 'NONE', description: `Serviceydelse – ${item.serviceDesc}` },
             { accountNumber: '4510', debit: 0, credit: item.vat, vatCode: 'S25', description: 'Udgående moms 25%' },
           ],
         })
+
+        // ── Reversal JE (modpostering) for the CANCELLED invoice ──
+        // Mirrors the live cancel flow: creates a counter-entry with swapped
+        // debit/credit that neutralizes the original. The original JE stays
+        // in the journal (cancelled=true) and the reversal documents the
+        // cancellation with the reason in the description.
+        if (isCancelledInvoice) {
+          entries.push({
+            date: d(year, m, day + 1), // reversed the day after
+            description: `Modpostering – annullering af faktura ${invoiceNumber} (dobbelt faktura)`,
+            reference: `REVERSAL-${invoiceNumber}`,
+            status: 'POSTED',
+            lines: [
+              { accountNumber: '1200', debit: 0, credit: item.gross, vatCode: 'NONE', description: `Tilgodehavende returneret – ${customer.name}` },
+              { accountNumber: '4100', debit: item.net, credit: 0, vatCode: 'NONE', description: `Serviceydelse returneret – ${item.serviceDesc}` },
+              { accountNumber: '4510', debit: item.vat, credit: 0, vatCode: 'S25', description: 'Udgående moms tilbageført' },
+            ],
+          })
+        }
       }
 
       // ── Payment JEs: reference = {invoiceNumber}-IND (cash receipt pattern) ──
@@ -1506,7 +1527,7 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
           description: je.description,
           reference: je.reference ?? null,
           status: je.status,
-          cancelled: false,
+          cancelled: je.cancelled ?? false,
           userId: systemUserId,
           companyId: demoCompanyId,
           lines: {
