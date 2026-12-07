@@ -335,7 +335,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
         />
         <StatsCard
           icon={AlertTriangle}
-          label={isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
+          label={isDa ? 'Ubetalt / Uafstemt' : 'Unpaid/Unmatched'}
           value={stats.unpaid}
           variant="amber"
           formatAsCurrency
