@@ -386,6 +386,7 @@ interface TransactionSeed {
   type: TransactionType
   amount: number
   description: string
+  supplierInvoiceNumber?: string
   vatPercent: number
   key: string                // unique key for post-creation ID lookup (e.g. "rent-2024-1")
   contactIndex?: number
@@ -426,6 +427,7 @@ function buildTransactions(): TransactionSeed[] {
         type: 'PURCHASE',
         amount: RENT_NET,
         description: `Husleje ${MONTH_NAMES[m - 1]} – Vesterbrogade 42`,
+        supplierInvoiceNumber: `LEJE-${year}-${String(m).padStart(2, '0')}`,
         vatPercent: 25,
         key: `rent-${year}-${m}`,
       })
@@ -436,6 +438,7 @@ function buildTransactions(): TransactionSeed[] {
         type: 'PURCHASE',
         amount: TELECOM_NET,
         description: `Telefon og internet ${MONTH_NAMES[m - 1]} ${year}`,
+        supplierInvoiceNumber: `TEL-${year}-${String(m).padStart(2, '0')}`,
         vatPercent: 25,
         key: `telecom-${year}-${m}`,
       })
@@ -450,6 +453,7 @@ function buildTransactions(): TransactionSeed[] {
           type: 'PURCHASE',
           amount: INSURANCE_Q,
           description: `Erhvervsforsikring Q${quarter} – Nordisk Forsikring`,
+          supplierInvoiceNumber: `FOR-Q${quarter}-${year}`,
           vatPercent: 0,
           key: `insurance-${year}-${m}`,
           contactIndex: 7,
@@ -1445,6 +1449,7 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
         amount: Math.abs(t.amount),
         currency: 'DKK',
         description: t.description,
+        supplierInvoiceNumber: t.supplierInvoiceNumber || null,
         vatPercent: t.vatPercent,
         userId: systemUserId,
         companyId: demoCompanyId,

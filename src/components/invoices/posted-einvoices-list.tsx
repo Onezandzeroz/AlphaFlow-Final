@@ -411,21 +411,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         )}
                       </TableCell>
                       <TableCell className="font-medium text-gray-900 dark:text-white">
-                        <span className="inline-flex items-center gap-1.5 flex-wrap">
-                          {ri.supplierName}
-                          {/* Source badge: e-invoice vs. manually created purchase */}
-                          {isManual ? (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 dark:bg-white/5 dark:text-gray-400">
-                              {isDa ? 'Manuelt' : 'Manual'}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
-                              {isCreditNote
-                                ? (isDa ? 'E-kreditnota' : 'E-credit note')
-                                : (isDa ? 'E-faktura' : 'E-invoice')}
-                            </span>
-                          )}
-                        </span>
+                        {ri.supplierName}
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {ri.invoiceNumber ? (
@@ -450,11 +436,20 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </TableCell>
                       <TableCell>
                         {isManual ? (
-                          <span className="text-xs text-gray-400 dark:text-gray-500">—</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 dark:bg-white/5 dark:text-gray-400">
+                            {isDa ? 'Manuelt' : 'Manual'}
+                          </span>
                         ) : (
-                          <Badge variant="outline" className="text-[10px]">
-                            {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
-                          </Badge>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
+                              {isCreditNote
+                                ? (isDa ? 'E-kreditnota' : 'E-credit note')
+                                : (isDa ? 'E-faktura' : 'E-invoice')}
+                            </span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
+                            </Badge>
+                          </span>
                         )}
                       </TableCell>
                       <TableCell>
