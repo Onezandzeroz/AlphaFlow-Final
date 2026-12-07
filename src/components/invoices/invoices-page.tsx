@@ -3456,12 +3456,12 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
-                          <AlertDialogCancel className="dark:bg-white/5">{t('cancel')}</AlertDialogCancel>
+                          <AlertDialogCancel className="dark:bg-white/5">{language === 'da' ? 'Fortryd' : 'Cancel'}</AlertDialogCancel>
                           <AlertDialogAction
                             onClick={() => handleDeleteInvoice(invoice.id)}
                             className="bg-red-500 hover:bg-red-600"
                           >
-                            {t('delete')}
+                            {language === 'da' ? 'Ja Annuller' : 'Yes, Cancel'}
                           </AlertDialogAction>
                         </AlertDialogFooter>
                       </AlertDialogContent>
@@ -3735,12 +3735,12 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                                   </AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
-                                  <AlertDialogCancel className="dark:bg-white/5">{t('cancel')}</AlertDialogCancel>
+                                  <AlertDialogCancel className="dark:bg-white/5">{language === 'da' ? 'Fortryd' : 'Cancel'}</AlertDialogCancel>
                                   <AlertDialogAction
                                     onClick={() => handleDeleteInvoice(invoice.id)}
                                     className="bg-red-500 hover:bg-red-600"
                                   >
-                                    {t('delete')}
+                                    {language === 'da' ? 'Ja Annuller' : 'Yes, Cancel'}
                                   </AlertDialogAction>
                                 </AlertDialogFooter>
                               </AlertDialogContent>
