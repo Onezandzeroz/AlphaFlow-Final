@@ -318,7 +318,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
     { value: 'all', label: isDa ? 'Alle' : 'All', count: counts.all },
     { value: 'posted', label: isDa ? 'Bogført' : 'Posted', count: counts.posted },
     { value: 'settled', label: isDa ? 'Betalt' : 'Paid', count: counts.settled },
-    { value: 'unpaid', label: isDa ? 'Ubetalt' : 'Unpaid', count: counts.unpaid },
+    { value: 'unpaid', label: isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched', count: counts.unpaid },
   ];
 
   return (
@@ -335,7 +335,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
         />
         <StatsCard
           icon={AlertTriangle}
-          label={isDa ? 'Ubetalt' : 'Unpaid'}
+          label={isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
           value={stats.unpaid}
           variant="amber"
           formatAsCurrency
@@ -509,7 +509,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                             </Badge>
                           ) : (
                             <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                              {isDa ? 'Ubetalt' : 'Unpaid'}
+                              {isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
                             </Badge>
                           )}
                         </div>
@@ -644,7 +644,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           </Badge>
                         ) : (
                           <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                            {isDa ? 'Ubetalt' : 'Unpaid'}
+                            {isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
                           </Badge>
                         )}
                       </div>
@@ -855,20 +855,13 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </div>
                     </div>
 
-                    {/* Leverandør info — receipt style: supplier is the "seller", tenant is the "buyer" */}
-                    <div className="grid grid-cols-2 gap-8 mb-6">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Leverandør' : 'Supplier'}</p>
-                        <p className="font-semibold text-gray-900 dark:text-white">{previewData.supplierName}</p>
-                        {previewData.supplierInvoiceNumber && (
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{isDa ? 'Fakturanr.' : 'Invoice no.'}: {previewData.supplierInvoiceNumber}</p>
-                        )}
-                      </div>
-                      <div>
-                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Køber' : 'Buyer'}</p>
-                        <p className="font-semibold text-gray-900 dark:text-white">{previewData.companyName}</p>
-                        <p className="text-sm text-gray-500 dark:text-gray-400">CVR: {previewData.companyCvr}</p>
-                      </div>
+                    {/* Leverandør info — receipt style */}
+                    <div className="mb-6">
+                      <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">{isDa ? 'Leverandør' : 'Supplier'}</p>
+                      <p className="font-semibold text-gray-900 dark:text-white">{previewData.supplierName}</p>
+                      {previewData.supplierInvoiceNumber && (
+                        <p className="text-sm text-gray-500 dark:text-gray-400">{isDa ? 'Fakturanr.' : 'Invoice no.'}: {previewData.supplierInvoiceNumber}</p>
+                      )}
                     </div>
 
                     {/* Beskrivelse */}
