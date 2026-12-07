@@ -21,7 +21,9 @@ export const GET = withGuard(
         return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
       }
 
-      // Fetch linked JournalEntry (reference = TX-<id8>)
+      const isCreditNote = tx.documentType === 'PURCHASE_CREDIT_NOTE' || Number(tx.amount) < 0;
+
+      // Fetch linked JournalEntry with account details (including group for VAT identification)
       const shortId = tx.id.slice(0, 8);
       const je = await db.journalEntry.findFirst({
         where: {
@@ -36,7 +38,7 @@ export const GET = withGuard(
         include: {
           lines: {
             include: {
-              account: { select: { number: true, name: true } },
+              account: { select: { number: true, name: true, group: true } },
             },
             orderBy: { createdAt: 'asc' },
           },
@@ -51,20 +53,55 @@ export const GET = withGuard(
           })
         : null;
 
-      const isCreditNote = tx.documentType === 'PURCHASE_CREDIT_NOTE' || Number(tx.amount) < 0;
-      const netAmount = Math.abs(Number(tx.amountDKK ?? tx.amount));
-      const vatPct = Number(tx.vatPercent) || 0;
-      const vatTotal = netAmount * vatPct / 100;
-      const total = netAmount + vatTotal;
+      // Calculate totals FROM the journal entry lines — NOT from tx.vatPercent.
+      // A purchase can have multiple lines with different VAT rates (e.g. K25 + K12),
+      // so the single tx.vatPercent field is unreliable for mixed-rate purchases.
+      //
+      // Logic:
+      //   - VAT lines = lines on accounts with group INPUT_VAT or OUTPUT_VAT
+      //   - Subtotal (excl. VAT) = sum of non-VAT, non-bank/creditor debit amounts (expense lines)
+      //   - VAT total = sum of VAT line amounts
+      //   - Total = subtotal + VAT total
+      //   - Bank/creditor line (the payment line) is excluded from subtotal (it's the gross, not an expense)
+      const rawLines = je?.lines ?? [];
+      const vatGroups = new Set(['INPUT_VAT', 'OUTPUT_VAT']);
+      const bankGroups = new Set(['CASH', 'BANK']);
 
-      const lines = je?.lines?.map((l) => ({
+      let subtotal = 0;
+      let vatTotal = 0;
+      let total = 0;
+
+      for (const l of rawLines) {
+        const debit = Number(l.debit) || 0;
+        const credit = Number(l.credit) || 0;
+        const amount = debit || credit; // whichever is non-zero
+        const group = l.account?.group;
+
+        if (group && vatGroups.has(group)) {
+          // VAT line
+          vatTotal += amount;
+        } else if (group && bankGroups.has(group)) {
+          // Bank/creditor line — this IS the total (gross), skip for subtotal
+          total = amount;
+        } else {
+          // Expense/revenue line — part of subtotal
+          subtotal += amount;
+        }
+      }
+
+      // If no bank line found (e.g. single-line legacy entries), compute total
+      if (total === 0) {
+        total = subtotal + vatTotal;
+      }
+
+      const lines = rawLines.map((l) => ({
         accountNumber: l.account?.number || '',
         accountName: l.account?.name || '',
         debit: Number(l.debit) || 0,
         credit: Number(l.credit) || 0,
         vatCode: l.vatCode || null,
         description: l.description || null,
-      })) ?? [];
+      }));
 
       return NextResponse.json({
         supplierName: tx.description,
@@ -74,7 +111,7 @@ export const GET = withGuard(
         currency: tx.currency,
         isCreditNote,
         lines,
-        subtotal: netAmount,
+        subtotal,
         vatTotal,
         total,
         companyName: company?.name || '',
