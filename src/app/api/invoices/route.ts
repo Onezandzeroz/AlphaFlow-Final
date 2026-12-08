@@ -79,6 +79,47 @@ export const GET = withGuard(
         }
       }
 
+      // ── Reconciliation enrichment ──
+      // For PAID invoices, check whether the payment JE's bank line
+      // (the cash receipt entry with reference = `{invoiceNumber}-IND`) has
+      // been reconciled against a bank statement line (bankMatches). This
+      // drives the "Afstemt / Uafstemt" badge INDEPENDENTLY of the payment
+      // status — a PAID invoice is always "Betalt" (payment JE exists), but
+      // it's only "Afstemt" once the bank statement has been matched.
+      //
+      // We re-fetch the paid invoice list *after* the self-healing loop above
+      // so newly created cash receipt JEs are also covered.
+      const paidInvoiceNumbers = invoices
+        .filter((inv) => inv.status === 'PAID')
+        .map((inv) => inv.invoiceNumber);
+      if (paidInvoiceNumbers.length > 0) {
+        const paymentRefs = paidInvoiceNumbers.map((n) => `${n}-IND`);
+        const reconciledJEs = await db.journalEntry.findMany({
+          where: { reference: { in: paymentRefs }, ...tenantFilter(ctx) },
+          include: {
+            lines: {
+              select: {
+                bankMatches: { select: { id: true } },
+              },
+            },
+          },
+        });
+        const reconciledSet = new Set<string>();
+        for (const je of reconciledJEs) {
+          const isReconciled = je.lines.some((l) => l.bankMatches && l.bankMatches.length > 0);
+          if (isReconciled && je.reference) {
+            // Reference pattern is `{invoiceNumber}-IND` — strip the suffix
+            // to recover the original invoice number for the lookup set.
+            const invNum = je.reference.replace(/-IND$/, '');
+            reconciledSet.add(invNum);
+          }
+        }
+        for (const inv of invoices) {
+          (inv as { isReconciled?: boolean }).isReconciled =
+            inv.status === 'PAID' ? reconciledSet.has(inv.invoiceNumber) : false;
+        }
+      }
+
       return NextResponse.json({ invoices });
     } catch (error) {
       logger.error('Failed to fetch invoices:', error);

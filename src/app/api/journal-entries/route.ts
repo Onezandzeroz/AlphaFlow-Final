@@ -97,7 +97,52 @@ export const GET = withGuard(
         };
       });
 
-      return NextResponse.json({ journalEntries: entriesWithSettlement });
+      // ── Payment status detection (isPaid) ───────────────────────────
+      // An invoice is "Betalt" (paid) when the user clicks "Mark as paid",
+      // which creates a payment JE whose reference = `{invoiceNumber}-IND`
+      // (e.g. "NE-2026-0045-IND") with lines on account 1100 (Bank) and
+      // 1200 (Receivables). The payment JE's lines are NOT automatically
+      // matched to a bank statement, so `bankMatches` alone cannot indicate
+      // payment — that only reflects bank reconciliation.
+      //
+      // For each revenue JE (reference = invoiceNumber, i.e. NOT ending in
+      // "-IND" and NOT a TX-/REVERSAL-/AFS-/system reference), check whether
+      // a matching payment JE (`{ref}-IND`) exists in the result set. If so,
+      // the invoice is paid.
+      const allRefs = entries
+        .map((e) => e.reference)
+        .filter((r): r is string => Boolean(r));
+      const allRefSet = new Set(allRefs);
+
+      const revenueRefs = allRefs.filter(
+        (r) =>
+          !r.endsWith('-IND') &&
+          !r.startsWith('TX-') &&
+          !r.startsWith('REVERSAL') &&
+          !r.startsWith('AFS-'),
+      );
+
+      const paidRefs = new Set<string>();
+      for (const ref of revenueRefs) {
+        const paymentRef = `${ref}-IND`;
+        if (allRefSet.has(paymentRef)) {
+          paidRefs.add(ref);
+        }
+      }
+
+      // Attach isPaid to each entry before returning. Payment JEs themselves
+      // (ending in "-IND") are not "paid" — they ARE the payment record, so
+      // their isPaid stays false. Only revenue JEs whose matching -IND exists
+      // are marked as paid.
+      const entriesWithPaymentStatus = entriesWithSettlement.map((entry) => {
+        const isPaid = entry.reference ? paidRefs.has(entry.reference) : false;
+        return {
+          ...entry,
+          isPaid,
+        };
+      });
+
+      return NextResponse.json({ journalEntries: entriesWithPaymentStatus });
     } catch (error) {
       logger.error('List journal entries error:', error);
       return NextResponse.json(

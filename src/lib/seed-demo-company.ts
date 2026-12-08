@@ -529,6 +529,16 @@ function calcQuarterlyInputVat(_year: number, quarter: number): number {
 /**
  * Determine whether a revenue item should have a payment JE.
  * Payment JEs are created for PAID invoices whose payment date has passed.
+ *
+ * MUST stay in sync with the status rules in buildInvoices():
+ *   - Prev year: all PAID except CANCELLED (month 6, idx 1)
+ *   - Cur year months 1..CURRENT_MONTH-2: all PAID
+ *   - Cur year month CURRENT_MONTH-1: idx 0 PAID, idx 1 SENT
+ *   - Cur year month CURRENT_MONTH: idx 0 DRAFT, idx 1 SENT
+ *
+ * With the journal-entries `isPaid` detection (a payment JE exists ⇔ invoice
+ * is paid), every PAID invoice MUST have a payment JE — otherwise the
+ * Finansjournal page would show "Ubetalt" for a paid invoice.
  */
 function shouldHavePaymentJE(year: number, month: number, idx: number): boolean {
   // CANCELLED: no payment JE (invoice was reversed, never paid)
@@ -539,9 +549,13 @@ function shouldHavePaymentJE(year: number, month: number, idx: number): boolean 
   // Previous year: all paid
   if (year === PREV_YEAR) return true
 
-  // Current year: paid if month + 1 <= CURRENT_MONTH - 1
+  // Current year month CURRENT_MONTH-1: only idx 0 is PAID (idx 1 is SENT)
+  // → create a payment JE for idx 0 so the invoice shows as "Betalt".
+  if (month === CURRENT_MONTH - 1) return idx === 0
+
+  // Current year earlier months: paid if month <= CURRENT_MONTH - 2
   // (i.e., payment would have arrived 30 days after issue in the next month)
-  return month + 1 <= CURRENT_MONTH - 1
+  return month <= CURRENT_MONTH - 2
 }
 
 /**

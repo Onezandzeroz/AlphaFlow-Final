@@ -118,6 +118,10 @@ interface JournalEntry {
   // kreditnota fuldt dækker dens oprindelige faktura). Sættes af backenden
   // via checkCreditNoteSettlement() — når true vises "Udlignet" badge.
   isSettledByCreditNote?: boolean;
+  // True hvis en betalingspostering (reference = `{invoiceNumber}-IND`)
+  // findes — sættes af backenden i /api/journal-entries. Bruges til at vise
+  // "Betalt" badge uafhængigt af bank-afstemning (bankMatches).
+  isPaid?: boolean;
   lines: JournalLine[];
   // Brugeren der bogførte posteringen — returneres af backenden via `user`
   // relation (R5 fix). Bruges til at vise "Bogført af" i entry-row + detaljeview.
@@ -1266,8 +1270,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         {/* Payment Status Badge — Udlignet / Betalt / Ubetalt
                             Payment status is separate from reconciliation.
                             - Credit note settlement counts as a special "paid" (Udlignet)
-                            - For posted entries: if reconciled (bank matched), payment happened
-                            - If not reconciled: we cannot confirm payment without bank match */}
+                            - isPaid (from backend) = a payment JE ({ref}-IND) exists
+                            - Reconciliation (bankMatches) is a separate badge above */}
                         {entry.status === 'POSTED' && !isEntryCancelled && (() => {
                           // Credit note settlement: hvis fakturaen er fuldt dækket af
                           // kreditnotaer (eller denne kreditnota fuldt dækker dens
@@ -1282,17 +1286,16 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                               </Badge>
                             );
                           }
-                          // For posted entries: if reconciled (bank matched), payment happened
-                          // If not reconciled: show "Ubetalt" (we can't confirm payment without bank match)
-                          const isReconciled = entry.lines.some(
-                            (line) => line.bankMatches && line.bankMatches.length > 0
-                          );
-                          return isReconciled ? (
-                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1">
+                          // Payment status comes from the backend's isPaid flag, which
+                          // is true when a payment JE ({invoiceNumber}-IND) exists for
+                          // this revenue JE. This is independent of bank reconciliation.
+                          return entry.isPaid ? (
+                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1" title={isDanish ? 'Betalt (betaling bogført)' : 'Paid (payment booked)'}>
+                              <CheckCircle2 className="h-3 w-3" />
                               {isDanish ? 'Betalt' : 'Paid'}
                             </Badge>
                           ) : (
-                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1">
+                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1" title={isDanish ? 'Ubetalt' : 'Unpaid'}>
                               {isDanish ? 'Ubetalt' : 'Unpaid'}
                             </Badge>
                           );

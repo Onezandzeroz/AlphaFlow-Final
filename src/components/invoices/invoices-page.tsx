@@ -187,6 +187,13 @@ interface Invoice {
   originalInvoiceId?: string | null;
   projectId?: string | null;
   project?: { id: string; name: string; color: string | null; code: string | null } | null;
+  // Reconciliation flag — populated by /api/invoices GET for PAID invoices.
+  // True when the payment JE's bank line (reference `{invoiceNumber}-IND`)
+  // has been matched to a bank statement line (bankMatches). Drives the
+  // "Afstemt / Uafstemt" badge INDEPENDENTLY of the payment status badge
+  // (PAID invoices are always "Betalt"; reconciliation is a separate axis).
+  // Undefined / false for non-PAID invoices (no payment JE exists yet).
+  isReconciled?: boolean;
   // R9: linked contact's e-invoicing endpoint info — used by the
   // send-e-invoice dialog to pick the correct routing scheme
   // (CVR / GLN / SE / P-nummer) for preflight lookup + the gate.
@@ -1421,6 +1428,35 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
       <Badge className={`${config.className} text-xs font-medium flex items-center gap-1.5 px-2.5 py-1 border rounded-full`}>
         {config.icon}
         {config.label}
+      </Badge>
+    );
+  };
+
+  // Reconciliation badge component — Afstemt / Uafstemt.
+  // Independent of the payment status badge: a PAID invoice is always "Betalt"
+  // (payment JE exists), but it's only "Afstemt" once the bank statement line
+  // has been matched to the payment JE's bank line (account 1100). Non-PAID
+  // invoices have no payment JE yet → render nothing (cannot reconcile before
+  // payment is booked).
+  const ReconciliationBadge = ({ invoice }: { invoice: Invoice }) => {
+    if (invoice.status !== 'PAID') return null;
+    const isReconciled = !!invoice.isReconciled;
+    return (
+      <Badge
+        variant="outline"
+        className={isReconciled
+          ? 'text-[10px] font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1'
+          : 'text-[10px] font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1'
+        }
+        title={isReconciled
+          ? (language === 'da' ? 'Afstemt med bank' : 'Matched to bank')
+          : (language === 'da' ? 'Ikke afstemt med bank' : 'Not matched to bank')
+        }
+      >
+        {isReconciled
+          ? (language === 'da' ? 'Afstemt' : 'Matched')
+          : (language === 'da' ? 'Uafstemt' : 'Unmatched')
+        }
       </Badge>
     );
   };
@@ -3278,7 +3314,7 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
               >
                 {/* Row 1: Invoice number + status badge + actions menu */}
                 <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className={`font-mono font-semibold text-sm text-[#0d9488] dark:text-[#2dd4bf] ${isCancelled ? 'line-through' : ''}`}>
                       {invoice.invoiceNumber}
                     </span>
@@ -3289,6 +3325,7 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                       </Badge>
                     )}
                     <StatusBadge status={displayStatus} />
+                    <ReconciliationBadge invoice={invoice} />
                   </div>
                   <div onClick={(e) => e.stopPropagation()}>
                     <DropdownMenu>
@@ -3604,7 +3641,12 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                           </div>
                         </TableCell>
                         <TableCell className="text-right font-semibold whitespace-nowrap dark:text-gray-300">{tc(invoice.total)}</TableCell>
-                        <TableCell className="text-center"><StatusBadge status={displayStatus} /></TableCell>
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                            <StatusBadge status={displayStatus} />
+                            <ReconciliationBadge invoice={invoice} />
+                          </div>
+                        </TableCell>
                         <TableCell className="text-center">
                           <div className="flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <DropdownMenu>
