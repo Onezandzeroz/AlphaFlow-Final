@@ -1252,11 +1252,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                 // Helper: render a single journal entry in full (header row +
                 // expandable lines table). Used for standalone entries AND for
                 // each entry inside an expanded cancelled pair.
-                // `opts.childConnector` (parents with nested IND children): draws
-                // a dotted connector dropping from the chevron down to the
-                // header row's bottom edge — it chains into the child's elbow
-                // below (see the standalone-parent branch).
-                const renderEntry = (entry: JournalEntry, opts?: { childConnector?: boolean }) => {
+                const renderEntry = (entry: JournalEntry) => {
                   const isExpanded = expandedIds.has(entry.id);
                   const entryTotalDebit = entry.lines.reduce((s, l) => s + Number(l.debit || 0), 0);
                   const entryTotalCredit = entry.lines.reduce((s, l) => s + Number(l.credit || 0), 0);
@@ -1278,7 +1274,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                     <div key={entry.id} className={isDimmed ? 'opacity-75 bg-gray-50/50 dark:bg-gray-800/30' : ''}>
                       {/* Entry Header Row */}
                       <div
-                        className="relative flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-4 table-row-teal-hover transition-colors cursor-pointer"
+                        className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-4 table-row-teal-hover transition-colors cursor-pointer"
                         onClick={() => toggleExpand(entry.id)}
                       >
                         {/* Expand Toggle */}
@@ -1289,17 +1285,6 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                             <ChevronRight className="h-4 w-4 text-gray-400" />
                           )}
                         </button>
-                        {/* Parent with nested payment children: dotted connector
-                            drops from beneath the chevron (x = chevron centre,
-                            y = button bottom) to the header row's bottom edge.
-                            Below the row the child's elbow continues the line
-                            through the divider and hooks into its chevron. */}
-                        {opts?.childConnector && (
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute left-[26px] top-[36px] bottom-0 border-l border-dotted border-gray-300 dark:border-gray-600"
-                          />
-                        )}
 
                         {/* Date */}
                         <span className={`text-sm font-medium shrink-0 min-w-[90px] ${isDimmed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-white'}`}>
@@ -1756,40 +1741,30 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   // its IND children indented beneath it.
                   //
                   // Child design (per the owner's spec):
-                  //   • a horizontal divider between parent and child(ren)
-                  //     (border-t, one above every child)
-                  //   • a DOTTED elbow connector: the parent-side segment
-                  //     (childConnector) drops from the parent's chevron to
-                  //     the divider; here it continues vertically down and
-                  //     turns 90° into the child's chevron — the child row
-                  //     is indented (ml-7) so its chevron sits exactly where
-                  //     the horizontal dotted segment ends.
+                  //   • a horizontal divider between parent and child(ren),
+                  //     indented so its left edge aligns VERTICALLY with the
+                  //     start of the parent's date column (desktop:
+                  //     p-4 16px + chevron 20px + gap-4 16px = 52px; mobile
+                  //     flex-col: the date starts at the row's content edge)
+                  //   • NO connector line — the child row's indent
+                  //     (chevron begins at the divider's left edge on
+                  //     desktop: ml-9 36px + p-4 16px = 52px) + the indented
+                  //     divider carry the hierarchy
                   const indChildren = group.standalone.reference
                     ? indChildrenMap.get(group.standalone.reference) ?? []
                     : [];
                   if (indChildren.length > 0) {
                     return (
                       <div key={`indgrp-${group.standalone.id}`}>
-                        {renderEntry(group.standalone, { childConnector: true })}
+                        {renderEntry(group.standalone)}
                         {indChildren.map((child) => (
-                          <div
-                            key={`ind-${child.id}`}
-                            className="relative border-t border-gray-200 dark:border-gray-700"
-                          >
-                            {/* Vertical continuation of the connector, from the
-                                divider down to the child's chevron centre */}
-                            <span
-                              aria-hidden="true"
-                              className="pointer-events-none absolute left-[26px] top-0 h-[26px] border-l border-dotted border-gray-300 dark:border-gray-600"
-                            />
-                            {/* 90° turn — horizontal dotted segment into the
-                                child's chevron (child row indented by ml-7,
-                                chevron button starts at x=44) */}
-                            <span
-                              aria-hidden="true"
-                              className="pointer-events-none absolute left-[26px] top-[26px] w-[18px] border-t border-dotted border-gray-300 dark:border-gray-600"
-                            />
-                            <div className="ml-7">{renderEntry(child)}</div>
+                          <div key={`ind-${child.id}`}>
+                            {/* Horizontal divider between parent and child —
+                                indented to the parent's date start */}
+                            <div className="ml-4 sm:ml-[52px] border-t border-gray-200 dark:border-gray-700" />
+                            {/* Child row — indented; on desktop its chevron
+                                starts exactly at the divider's left edge */}
+                            <div className="ml-6 sm:ml-9">{renderEntry(child)}</div>
                           </div>
                         ))}
                       </div>
