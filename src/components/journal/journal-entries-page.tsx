@@ -1171,7 +1171,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   const isDimmed = isEntryCancelled || isReversal || isOriginalReversed;
 
                   return (
-                    <div key={entry.id} className={isDimmed ? 'opacity-60 bg-gray-50/50 dark:bg-gray-800/30' : ''}>
+                    <div key={entry.id} className={isDimmed ? 'opacity-75 bg-gray-50/50 dark:bg-gray-800/30' : ''}>
                       {/* Entry Header Row */}
                       <div
                         className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-4 table-row-teal-hover transition-colors cursor-pointer"
@@ -1187,19 +1187,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         </button>
 
                         {/* Date */}
-                        <span className={`text-sm font-medium shrink-0 min-w-[90px] ${isDimmed ? 'text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-white'}`}>
+                        <span className={`text-sm font-medium shrink-0 min-w-[90px] ${isDimmed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-white'}`}>
                           {formatDateStr(entry.date, language)}
                         </span>
 
                         {/* Reference (eksternt bilagsnr / leverandørfaktura-nr) */}
                         {entry.reference && (
-                          <Badge variant="outline" className={`text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 ${isDimmed ? 'text-gray-400 dark:text-gray-500' : 'text-gray-600 dark:text-gray-300'}`}>
+                          <Badge variant="outline" className={`text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 ${isDimmed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-600 dark:text-gray-300'}`}>
                             {formatReferenceForDisplay(entry.reference, language)}
                           </Badge>
                         )}
 
                         {/* Description */}
-                        <span className={`text-sm flex-1 truncate min-w-0 ${isDimmed ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>
+                        <span className={`text-sm flex-1 truncate min-w-0 ${isDimmed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-700 dark:text-gray-300'}`}>
                           {entry.description}
                         </span>
 
@@ -1576,7 +1576,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   const isPairExpanded = expandedPairs.has(group.key);
                   const orig = group.original;
                   return (
-                    <div key={group.key} className="opacity-60 bg-gray-50/50 dark:bg-gray-800/30">
+                    <div key={group.key} className="opacity-75 bg-gray-50/50 dark:bg-gray-800/30">
                       {/* Collapsed summary row */}
                       <div
                         className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-4 table-row-teal-hover transition-colors cursor-pointer"
@@ -1593,25 +1593,25 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                             greyed text + red Annulleret badge + "netto 0"
                             carry the state; line-through was removed as
                             redundant visual noise. */}
-                        <span className="text-sm font-medium shrink-0 min-w-[90px] text-gray-400 dark:text-gray-500">
+                        <span className="text-sm font-medium shrink-0 min-w-[90px] text-gray-500 dark:text-gray-400">
                           {formatDateStr(orig.date, language)}
                         </span>
                         {orig.reference && (
-                          <Badge variant="outline" className="text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 text-gray-400 dark:text-gray-500">
+                          <Badge variant="outline" className="text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 text-gray-500 dark:text-gray-400">
                             {formatReferenceForDisplay(orig.reference, language)}
                           </Badge>
                         )}
-                        <span className="text-sm flex-1 truncate min-w-0 text-gray-400 dark:text-gray-500">
+                        <span className="text-sm flex-1 truncate min-w-0 text-gray-500 dark:text-gray-400">
                           {orig.description}
                         </span>
                         <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 border-red-500/20 gap-1">
                           <XCircle className="h-3 w-3" />
                           {isDanish ? 'Annulleret' : 'Cancelled'}
                         </Badge>
-                        <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">
+                        <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0">
                           {isDanish ? '2 poster · netto 0' : '2 entries · net 0'}
                         </span>
-                        <span className="text-sm font-semibold tabular-nums text-gray-400 dark:text-gray-500 shrink-0">
+                        <span className="text-sm font-semibold tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
                           {isDanish ? '0,00 kr' : '0.00 kr'}
                         </span>
                       </div>

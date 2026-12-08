@@ -540,7 +540,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         'border-b border-gray-50/50 table-row-teal-hover',
                         // Cancelled (modpostering) — dimmed exactly like the
                         // financial journal: greyed background + reduced opacity.
-                        rowCancelled && 'opacity-60 bg-gray-50/50 dark:bg-gray-800/30'
+                        rowCancelled && 'opacity-75 bg-gray-50/50 dark:bg-gray-800/30'
                       )}
                     >
                       <TableCell>
@@ -558,7 +558,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </TableCell>
                       <TableCell className={cn(
                         'font-medium text-gray-900 dark:text-white',
-                        rowCancelled && 'text-gray-400 dark:text-gray-500'
+                        rowCancelled && 'text-gray-500 dark:text-gray-400'
                       )}>
                         {ri.supplierName}
                       </TableCell>
@@ -566,7 +566,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         {ri.invoiceNumber ? (
                           <span className={cn(
                             'font-mono text-xs inline-flex items-center gap-1.5',
-                            rowCancelled && 'text-gray-400 dark:text-gray-500'
+                            rowCancelled && 'text-gray-500 dark:text-gray-400'
                           )}>
                             {isManual && (
                               <span className="text-[9px] px-1 py-0.5 rounded bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400">
@@ -579,11 +579,11 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           <span className="text-gray-400 dark:text-gray-500">—</span>
                         )}
                       </TableCell>
-                      <TableCell className={cn('text-sm', rowCancelled && 'text-gray-400 dark:text-gray-500')}>{td(new Date(ri.issueDate))}</TableCell>
+                      <TableCell className={cn('text-sm', rowCancelled && 'text-gray-500 dark:text-gray-400')}>{td(new Date(ri.issueDate))}</TableCell>
                       <TableCell className={cn(
                         'text-right font-semibold tabular-nums',
                         isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400',
-                        rowCancelled && 'text-gray-400 dark:text-gray-500'
+                        rowCancelled && 'text-gray-500 dark:text-gray-400'
                       )}>
                         {tc(signedAmount)}
                       </TableCell>
@@ -767,7 +767,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                   className={cn(
                     'bg-white dark:bg-[#1a1f1e] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-white/5',
                     // Cancelled (modpostering) — dimmed like the journal
-                    rowCancelled && 'opacity-60 bg-gray-50 dark:bg-gray-800/40'
+                    rowCancelled && 'opacity-75 bg-gray-50 dark:bg-gray-800/40'
                   )}
                   title={rowCancelled && rowCancelReason ? rowCancelReason : undefined}
                 >
@@ -775,14 +775,14 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                     <div className="flex-1 min-w-0">
                       <p className={cn(
                         'text-sm font-medium truncate text-gray-900 dark:text-white',
-                        rowCancelled && 'text-gray-400 dark:text-gray-500'
+                        rowCancelled && 'text-gray-500 dark:text-gray-400'
                       )}>
                         {ri.supplierName}
                       </p>
                       {ri.invoiceNumber && (
                         <p className={cn(
                           'text-xs text-gray-500 dark:text-gray-400 font-mono',
-                          rowCancelled && 'text-gray-400 dark:text-gray-500'
+                          rowCancelled && 'text-gray-500 dark:text-gray-400'
                         )}>
                           {ri.invoiceNumber}
                         </p>
@@ -849,7 +849,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       <p className={cn(
                         'text-base font-bold tabular-nums',
                         isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400',
-                        rowCancelled && 'text-gray-400 dark:text-gray-500'
+                        rowCancelled && 'text-gray-500 dark:text-gray-400'
                       )}>
                         {tc(signedAmount)}
                       </p>
