@@ -113,6 +113,8 @@ export const POST = withGuard({
           data: {
             name: 'Nordisk Erhverv ApS',
             address: 'Vesterbrogade 42, 3. sal',
+            postalCode: '1620',
+            city: 'København V',
             phone: '+45 33 12 34 56',
             email: 'info@nordiskerhverv.dk',
             cvrNumber: '41250313',

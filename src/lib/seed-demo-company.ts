@@ -1309,6 +1309,21 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
   // ─── No idempotency check — caller handles cleanup ─────
   console.log('[seed-demo-company] Seeding demo data for company', demoCompanyId)
 
+  // ─── 0. Ensure company address is complete (for SAF-T export) ──
+  // Older demo companies may have been created without city/postalCode.
+  await db.company.update({
+    where: { id: demoCompanyId },
+    data: {
+      address: 'Vesterbrogade 42, 3. sal',
+      postalCode: '1620',
+      city: 'København V',
+      bankName: 'Nordea',
+      bankAccount: '1234 567890',
+      bankRegistration: '2190',
+      bankIban: 'DK9520001234567890',
+    },
+  })
+
   // ─── 1. Chart of Accounts ──────────────────────────────────────
   const accountsCreated = await seedChartOfAccounts(systemUserId, demoCompanyId)
   console.log(`[seed-demo-company] Created ${accountsCreated} accounts`)

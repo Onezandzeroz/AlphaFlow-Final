@@ -615,14 +615,15 @@ export const GET = withGuard(
             const lineTaxInfo = lineNode.ele('TaxInformation');
             lineTaxInfo.ele('TaxType').txt('VAT');
             lineTaxInfo.ele('TaxCode').txt(line.vatCode);
-            // TaxAmount is mandatory — for a sales line, the tax amount is the
-            // corresponding OUTPUT_VAT credit on the same entry (if any).
-            // For sales lines: VAT is on the OUTPUT_VAT account (credit).
-            // For purchase lines: VAT is on the INPUT_VAT account (debit).
+            // TaxAmount is mandatory — find the VAT line on this entry that
+            // MATCHES this line's vatCode (not just any VAT line).
+            // For sales: VAT is on OUTPUT_VAT account (credit) with matching vatCode.
+            // For purchases: VAT is on INPUT_VAT account (debit) with matching vatCode.
             const vatLine = entry.lines.find(
               (l) =>
-                (l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0) ||
-                (l.account?.group === 'INPUT_VAT' && Number(l.debit) > 0),
+                l.vatCode === line.vatCode &&
+                ((l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0) ||
+                 (l.account?.group === 'INPUT_VAT' && Number(l.debit) > 0)),
             );
             const vatAmount = vatLine
               ? Number(vatLine.credit) || Number(vatLine.debit) || 0
