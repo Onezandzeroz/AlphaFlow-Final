@@ -43,8 +43,36 @@ export const GET = withGuard(
         }),
       ]);
 
+      // ── Journal-cancellation enrichment ──────────────────────────────
+      // When an e-invoice's linked JournalEntry has been reversed
+      // (modpostering) from the financial journal, the ReceivedInvoice row
+      // itself stays POSTED/SETTLED — the only signal is the JE's
+      // cancelled=true flag. Flag it here so the unified purchase list can
+      // grey the row out exactly like the journal does.
+      const linkedJeIds = invoices
+        .map((inv) => inv.journalEntryId)
+        .filter((v): v is string => !!v);
+      const jeCancelledMap = new Map<string, { cancelled: boolean; cancelReason: string | null }>();
+      if (linkedJeIds.length > 0) {
+        const linkedJEs = await db.journalEntry.findMany({
+          where: { id: { in: linkedJeIds }, ...tenantFilter(ctx) },
+          select: { id: true, cancelled: true, cancelReason: true },
+        });
+        for (const je of linkedJEs) {
+          jeCancelledMap.set(je.id, { cancelled: je.cancelled, cancelReason: je.cancelReason });
+        }
+      }
+      const invoicesWithJeState = invoices.map((inv) => {
+        const jeState = inv.journalEntryId ? jeCancelledMap.get(inv.journalEntryId) : undefined;
+        return {
+          ...inv,
+          journalCancelled: jeState?.cancelled ?? false,
+          journalCancelReason: jeState?.cancelReason ?? null,
+        };
+      });
+
       return NextResponse.json({
-        receivedInvoices: invoices,
+        receivedInvoices: invoicesWithJeState,
         pagination: {
           page,
           limit,

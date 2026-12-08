@@ -91,6 +91,10 @@ const RENT_NET = 18000
 const TELECOM_NET = 5000
 const INSURANCE_Q = 12000       // quarterly, VAT exempt
 const DEPRECIATION_Q = 10000    // quarterly
+// One-off office supplies purchase (prev year August) — the CANCELLED
+// purchase demo: the journal entry gets neutralised by a modpostering,
+// and the purchase list shows the row greyed out + ANNULLERET preview.
+const OFFICE_NET = 3200
 
 const OPENING_BALANCE = 500000
 const CARRIED_RECEIVABLES = 200000 // pre-existing receivables from prior period
@@ -460,6 +464,25 @@ function buildTransactions(): TransactionSeed[] {
         })
       }
 
+      // ── Cancelled purchase demo (journal modpostering) ──────────
+      // Office supplies purchase from August of the PREVIOUS year whose
+      // journal entry was neutralised by a modpostering from the financial
+      // journal. The Transaction row itself stays cancelled=false — exactly
+      // like the live journal-reverse flow — so the unified purchase list
+      // detects the cancellation via the JE (jeCancelled) and renders the
+      // row greyed out with the red "Annulleret" badge.
+      if (year === PREV_YEAR && m === 8) {
+        txns.push({
+          date: d(year, m, 18),
+          type: 'PURCHASE',
+          amount: OFFICE_NET,
+          description: 'Kontorartikler og printermateriale – København Kontor Service',
+          supplierInvoiceNumber: `KKS-${year}-0842`,
+          vatPercent: 25,
+          key: `office-cancelled-${year}-${m}`,
+        })
+      }
+
       // VAT settlement (quarter end)
       if (m % 3 === 0) {
         const outputVat = calcQuarterlyOutputVat(year, quarter)
@@ -496,6 +519,9 @@ interface JESeed {
   reference?: string
   status: JournalEntryStatus
   cancelled?: boolean
+  /** Why the entry was cancelled (shown in the journal's expanded view +
+   *  purchase list preview for cancelled purchases). */
+  cancelReason?: string
   lines: JELineSeed[]
 }
 
@@ -506,8 +532,15 @@ function calcQuarterlyOutputVat(year: number, quarter: number): number {
     const items = REVENUE_MAP.get(`${year}-${m}`)
     if (!items) continue
     for (let i = 0; i < items.length; i++) {
-      // Skip CANCELLED
-      if (year === PREV_YEAR && m === 6 && i === 1) continue
+      // Skip CANCELLED — but its modpostering (REVERSAL-…, NOT cancelled)
+      // counts as NEGATIVE output VAT in the register (computeVATRegister
+      // excludes the cancelled original yet includes the reversal). The
+      // seeded VAT settlement must subtract it too, so the booked payment
+      // ties to what the VAT report computes for the quarter.
+      if (year === PREV_YEAR && m === 6 && i === 1) {
+        total -= items[i].vat
+        continue
+      }
       // Skip DRAFT
       if (year === CURRENT_YEAR && m === CURRENT_MONTH && i === 0) continue
       total += items[i].vat
@@ -517,12 +550,17 @@ function calcQuarterlyOutputVat(year: number, quarter: number): number {
 }
 
 /** Sum up input VAT from rent + telecom for a given quarter */
-function calcQuarterlyInputVat(_year: number, quarter: number): number {
+function calcQuarterlyInputVat(year: number, quarter: number): number {
   let total = 0
   for (let j = 0; j < 3; j++) {
     const m = (quarter - 1) * 3 + 1 + j
     total += vat25(RENT_NET) + vat25(TELECOM_NET)
   }
+  // The cancelled office purchase's modpostering (REVERSAL-TX-…, NOT
+  // cancelled) counts as NEGATIVE input VAT in the register — subtract it
+  // here so the seeded Q3 payment ties to the VAT report (same logic as
+  // the output-VAT fix for the cancelled sales invoice above).
+  if (year === PREV_YEAR && quarter === 3) total -= vat25(OFFICE_NET)
   return r(total)
 }
 
@@ -796,6 +834,43 @@ function buildJournalEntries(
           lines: [
             { accountNumber: '8400', debit: INSURANCE_Q, credit: 0, vatCode: 'NONE', description: 'Forsikringspræmie (momsfri)' },
             { accountNumber: '1100', debit: 0, credit: INSURANCE_Q, vatCode: 'NONE', description: 'Betaling fra bankkonto' },
+          ],
+        })
+      }
+
+      // ── Cancelled office purchase + modpostering (demo) ───────────
+      // Mirrors the LIVE journal-reverse flow: the ORIGINAL JE is marked
+      // cancelled=true (its data stays intact — the purchase list +
+      // preview read the original amounts from it), and a modpostering
+      // with swapped debit/credit neutralises it. The reversal reference
+      // `REVERSAL-TX-<id8>` matches the live transaction-cancel pattern
+      // so the journal's pairing (reversedOriginalRefs) collapses the pair
+      // into one greyed row. Dated at the original's date, exactly like
+      // /api/journal-entries/[id]/reverse does.
+      if (year === PREV_YEAR && m === 8) {
+        const officeKey = `office-cancelled-${year}-${m}`
+        entries.push({
+          date: d(year, m, 18),
+          description: 'Kontorartikler og printermateriale – København Kontor Service',
+          reference: txRef(officeKey),
+          status: 'POSTED',
+          cancelled: true,
+          cancelReason: 'Dobbelt faktura – leverandøren sendte fakturaen to gange',
+          lines: [
+            { accountNumber: '8700', debit: OFFICE_NET, credit: 0, vatCode: 'NONE', description: 'Kontorartikler og printermateriale ekskl. moms' },
+            { accountNumber: '5410', debit: vat25(OFFICE_NET), credit: 0, vatCode: 'K25', description: 'Indgående moms 25%' },
+            { accountNumber: '1100', debit: 0, credit: gross25(OFFICE_NET), vatCode: 'NONE', description: 'Betaling fra bankkonto' },
+          ],
+        })
+        entries.push({
+          date: d(year, m, 18), // same date as the original (live reverse behaviour)
+          description: 'Modpostering – Kontorartikler og printermateriale (dobbelt faktura)',
+          reference: `REVERSAL-${txRef(officeKey)}`,
+          status: 'POSTED',
+          lines: [
+            { accountNumber: '8700', debit: 0, credit: OFFICE_NET, vatCode: 'NONE', description: 'Kontorartikler returneret – dobbelt faktura' },
+            { accountNumber: '5410', debit: 0, credit: vat25(OFFICE_NET), vatCode: 'K25', description: 'Indgående moms tilbageført' },
+            { accountNumber: '1100', debit: gross25(OFFICE_NET), credit: 0, vatCode: 'NONE', description: 'Tilbageførsel til bankkonto' },
           ],
         })
       }
@@ -1557,6 +1632,7 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
           reference: je.reference ?? null,
           status: je.status,
           cancelled: je.cancelled ?? false,
+          cancelReason: je.cancelled ? (je.cancelReason ?? 'SYSTEM:REVERSAL_REQUEST') : null,
           userId: systemUserId,
           companyId: demoCompanyId,
           lines: {

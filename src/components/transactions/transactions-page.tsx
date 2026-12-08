@@ -9,7 +9,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -61,7 +60,6 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  Trash2,
   Eye,
   FileText,
   Loader2,
@@ -226,10 +224,8 @@ export function TransactionsPage({ user, hideHeader, defaultTypeFilter }: Transa
   const [showCancelled, setShowCancelled] = useState(false);
   const [mobileDisplayCount, setMobileDisplayCount] = useState(10);
 
-  // ── Cancel transaction state ──
-  const [cancelTarget, setCancelTarget] = useState<Transaction | null>(null);
-  const [cancelReason, setCancelReason] = useState('');
-  const [isCancelling, setIsCancelling] = useState(false);
+  // (Cancel-transaction state removed — cancellation is journal-only now,
+  // via modpostering in the financial journal.)
 
   // Helper: get receipt image URL from stored path
   const getReceiptUrl = useCallback((receiptImage: string | null) => {
@@ -324,39 +320,10 @@ export function TransactionsPage({ user, hideHeader, defaultTypeFilter }: Transa
     fetchTransactions();
   }, [fetchTransactions]);
 
-  const handleDeleteTransaction = useCallback(
-    async (id: string, reason?: string) => {
-      try {
-        const url = reason
-          ? `/api/transactions?id=${id}&reason=${encodeURIComponent(reason)}`
-          : `/api/transactions?id=${id}`;
-        const response = await fetch(url, { method: 'DELETE' });
-
-        // Check response.ok — fetch only throws on network errors, not HTTP 4xx/5xx.
-        // Previously the success toast was shown even when the backend returned 500
-        // (e.g. immutability trigger blocking the update), hiding the real failure.
-        if (!response.ok) {
-          const errData = await response.json().catch(() => null);
-          const errorMsg = errData?.error || (language === 'da'
-            ? 'Kunne ikke annullere postering (serverfejl)'
-            : 'Failed to cancel transaction (server error)');
-          toast.error(errorMsg);
-          return;
-        }
-
-        toast.success(t('transactionDeleted') || (language === 'da' ? 'Postering annulleret' : 'Transaction cancelled'), {
-          description: language === 'da' ? 'Posteringen er blevet annulleret og en modpostering er oprettet' : 'The transaction has been cancelled and a reversal entry has been created',
-        });
-        setCancelTarget(null);
-        setCancelReason('');
-        fetchTransactions();
-      } catch (error) {
-        console.error('Failed to cancel transaction:', error);
-        toast.error(language === 'da' ? 'Kunne ikke annullere postering' : 'Failed to cancel transaction');
-      }
-    },
-    [fetchTransactions, t, language]
-  );
+  // (Transaction cancellation from this list was REMOVED — all annulering
+  // now happens via modpostering in the financial journal (see
+  // /api/journal-entries/[id]/reverse), per bogføringsloven §10-12. The
+  // DELETE /api/transactions endpoint remains for API compatibility.)
 
   const handleExportPeppol = useCallback(async (transactionId: string) => {
     try {
@@ -996,59 +963,9 @@ export function TransactionsPage({ user, hideHeader, defaultTypeFilter }: Transa
                                 <FileText className="h-4 w-4" />
                               )}
                             </Button>
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 w-8 p-0 text-gray-500 hover:text-red-500 dark:text-gray-400 hover:bg-red-50 dark:hover:bg-red-500/10"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent className="bg-white dark:bg-[#1a1f1e]">
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle className="dark:text-white">
-                                    {language === 'da' ? 'Annuller postering' : 'Cancel transaction'}
-                                  </AlertDialogTitle>
-                                  <AlertDialogDescription className="dark:text-gray-400">
-                                    {language === 'da'
-                                      ? 'I henhold til bogføringsloven slettes data ikke — posteringen markeres som annulleret og en modpostering oprettes.'
-                                      : 'Per the Bookkeeping Act, data is never deleted — the entry is marked as cancelled and a reversal entry is created.'}
-                                  </AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <div className="space-y-2 py-2">
-                                  <Label className="text-sm font-medium">
-                                    {language === 'da' ? 'Årsag til annullering' : 'Reason for cancellation'} <span className="text-red-500">*</span>
-                                  </Label>
-                                  <Input
-                                    value={cancelTarget?.id === transaction.id ? cancelReason : ''}
-                                    onChange={(e) => {
-                                      setCancelTarget(transaction);
-                                      setCancelReason(e.target.value);
-                                    }}
-                                    onFocus={() => { if (!cancelTarget || cancelTarget.id !== transaction.id) setCancelTarget(transaction); }}
-                                    placeholder={language === 'da' ? 'Angiv årsag til annullering...' : 'Enter reason for cancellation...'}
-                                    className="bg-gray-50 dark:bg-white/5"
-                                  />
-                                </div>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel
-                                    className="dark:bg-white/5"
-                                    onClick={() => { setCancelTarget(null); setCancelReason(''); }}
-                                  >
-                                    {t('cancel')}
-                                  </AlertDialogCancel>
-                                  <AlertDialogAction
-                                    onClick={() => handleDeleteTransaction(transaction.id, cancelReason)}
-                                    disabled={!cancelReason.trim() || (cancelTarget?.id === transaction.id && !cancelReason.trim())}
-                                    className="bg-red-500 hover:bg-red-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                                  >
-                                    {language === 'da' ? 'Annuller postering' : 'Cancel transaction'}
-                                  </AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                            {/* "Annuller postering" action removed —
+                                cancellation is journal-only now
+                                (modpostering i finansjournalen). */}
                           </div>
                         </div>
                       )}
@@ -1321,59 +1238,9 @@ export function TransactionsPage({ user, hideHeader, defaultTypeFilter }: Transa
                               </Tooltip>
                             </TooltipProvider>
 
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="text-gray-500 hover:text-red-500 dark:text-gray-400"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent className="bg-white dark:bg-[#1a1f1e]">
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle className="dark:text-white">
-                                    {language === 'da' ? 'Annuller postering' : 'Cancel transaction'}
-                                  </AlertDialogTitle>
-                                  <AlertDialogDescription className="dark:text-gray-400">
-                                    {language === 'da'
-                                      ? 'I henhold til bogføringsloven slettes data ikke — posteringen markeres som annulleret og en modpostering oprettes.'
-                                      : 'Per the Bookkeeping Act, data is never deleted — the entry is marked as cancelled and a reversal entry is created.'}
-                                  </AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <div className="space-y-2 py-2">
-                                  <Label className="text-sm font-medium">
-                                    {language === 'da' ? 'Årsag til annullering' : 'Reason for cancellation'} <span className="text-red-500">*</span>
-                                  </Label>
-                                  <Input
-                                    value={cancelTarget?.id === transaction.id ? cancelReason : ''}
-                                    onChange={(e) => {
-                                      setCancelTarget(transaction);
-                                      setCancelReason(e.target.value);
-                                    }}
-                                    onFocus={() => { if (!cancelTarget || cancelTarget.id !== transaction.id) setCancelTarget(transaction); }}
-                                    placeholder={language === 'da' ? 'Angiv årsag til annullering...' : 'Enter reason for cancellation...'}
-                                    className="bg-gray-50 dark:bg-white/5"
-                                  />
-                                </div>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel
-                                    className="dark:bg-white/5"
-                                    onClick={() => { setCancelTarget(null); setCancelReason(''); }}
-                                  >
-                                    {t('cancel')}
-                                  </AlertDialogCancel>
-                                  <AlertDialogAction
-                                    onClick={() => handleDeleteTransaction(transaction.id, cancelReason)}
-                                    disabled={!cancelReason.trim() || (cancelTarget?.id === transaction.id && !cancelReason.trim())}
-                                    className="bg-red-500 hover:bg-red-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                                  >
-                                    {language === 'da' ? 'Annuller postering' : 'Cancel transaction'}
-                                  </AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                            {/* "Annuller postering" (trash) action removed —
+                                cancellation is journal-only now (modpostering
+                                i finansjournalen, bogføringsloven §10-12). */}
                           </div>
                         )}
                       </TableCell>

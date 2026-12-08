@@ -120,6 +120,33 @@ export const GET = withGuard(
         }
       }
 
+      // ── Journal-cancellation enrichment ─────────────────────────────
+      // An invoice whose accrual JournalEntry (reference = invoiceNumber)
+      // has been cancelled via a modpostering from the financial journal
+      // never gets status=CANCELLED on the Invoice row itself. The sales
+      // list needs this flag to grey the row out like the journal does —
+      // especially now that cancellation is journal-only (the "Annuller
+      // faktura" action was removed from the sales list).
+      const allInvoiceNumbers = invoices.map((inv) => inv.invoiceNumber);
+      const journalCancelledNumbers = new Set<string>();
+      if (allInvoiceNumbers.length > 0) {
+        const cancelledAccrualJEs = await db.journalEntry.findMany({
+          where: {
+            ...tenantFilter(ctx),
+            reference: { in: allInvoiceNumbers },
+            cancelled: true,
+          },
+          select: { reference: true },
+        });
+        for (const je of cancelledAccrualJEs) {
+          if (je.reference) journalCancelledNumbers.add(je.reference);
+        }
+      }
+      for (const inv of invoices) {
+        (inv as { journalCancelled?: boolean }).journalCancelled =
+          journalCancelledNumbers.has(inv.invoiceNumber);
+      }
+
       return NextResponse.json({ invoices });
     } catch (error) {
       logger.error('Failed to fetch invoices:', error);

@@ -39,6 +39,11 @@ interface PurchaseTransaction {
   description: string;
   documentType?: string | null;
   cancelled?: boolean;
+  cancelReason?: string | null;
+  /** true = the linked JournalEntry (reference TX-<id8>) has been cancelled
+   *  via a modpostering from the financial journal — the Transaction row
+   *  itself stays uncancelled. Set by /api/transactions GET. */
+  jeCancelled?: boolean;
   receiptImage?: string | null;
   bankReconciled?: boolean;
   /** true = e-invoice pseudo-transaction already union'd in by
@@ -58,9 +63,13 @@ interface PurchaseTransaction {
  *  - credit notes are stored with negative amounts, but the list negates
  *    credit notes itself → pass the absolute value
  *  - bankReconciled (bank recon matched the payment) → status 'SETTLED'
- *    ("Betalt"), otherwise 'POSTED' ("Bogført") */
+ *    ("Betalt"), otherwise 'POSTED' ("Bogført")
+ *  - cancelled (Transaction-cancelled OR journal-modpostering via
+ *    jeCancelled) → the list greys the row out + shows the red
+ *    "Annulleret" badge, and the preview shows the ANNULLERET overlay */
 function manualPurchaseToUnified(t: PurchaseTransaction): ReceivedInvoice {
   const isCreditNote = t.documentType === 'PURCHASE_CREDIT_NOTE';
+  const isCancelled = !!(t.cancelled || t.jeCancelled);
   const raw = t.amountDKK != null ? Number(t.amountDKK) : Number(t.amount);
   const net = Math.abs(isNaN(raw) ? 0 : raw);
   // Gross amount: prefer the authoritative grossAmount from the JE's
@@ -89,6 +98,8 @@ function manualPurchaseToUnified(t: PurchaseTransaction): ReceivedInvoice {
     createdAt: t.createdAt || t.date,
     source: 'manual',
     receiptImage: t.receiptImage ?? null,
+    cancelled: isCancelled,
+    cancelReason: t.cancelReason ?? null,
   };
 }
 
@@ -209,11 +220,15 @@ export function PosteringerPage({ user, defaultTab = 'kobs-fakturaer' }: Posteri
   // ── Local manual purchases (the other half of the unified list) ──
   // /api/transactions already unions in posted e-invoices as pseudo
   // transactions (isReceivedInvoice: true) — excluded here so they don't
-  // double up with the ReceivedInvoice data above. Cancelled purchases are
-  // excluded (same rule the e-invoice side applies with POSTED/SETTLED).
+  // double up with the ReceivedInvoice data above. Cancelled purchases
+  // (Transaction-cancelled OR JE-cancelled via a journal modpostering) are
+  // deliberately INCLUDED so the list shows them greyed out with the red
+  // "Annulleret" badge — matching the financial journal (bogføringsloven:
+  // annullerede poster bevares, de skjules ikke). The stat cards + filter
+  // chips inside PostedEInvoicesList exclude them from totals/counts.
   const localPurchases = useMemo(
     () => transactions.filter(
-      (t) => t.type === 'PURCHASE' && !t.cancelled && !t.isReceivedInvoice
+      (t) => t.type === 'PURCHASE' && !t.isReceivedInvoice
     ),
     [transactions]
   );

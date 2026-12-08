@@ -89,7 +89,6 @@ import {
   X,
   ChevronDown,
   CircleDot,
-  Ban,
   Download,
   Users,
   Check,
@@ -183,6 +182,12 @@ interface Invoice {
   notes: string | null;
   createdAt: string;
   cancelled?: boolean;
+  /** true = the accrual JournalEntry (reference = invoiceNumber) was
+   *  cancelled via a modpostering from the financial journal. The Invoice
+   *  row itself never gets status=CANCELLED in that flow — this flag
+   *  (populated by /api/invoices GET) lets the list grey the row out
+   *  like the journal does. Cancellation is journal-only now. */
+  journalCancelled?: boolean;
   documentType?: string;
   originalInvoiceId?: string | null;
   projectId?: string | null;
@@ -273,7 +278,6 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
   const [showCompanySetup, setShowCompanySetup] = useState(false);
   const [showEditCompany, setShowEditCompany] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showResetDialog, setShowResetDialog] = useState(false);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
@@ -721,8 +725,10 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
     }
 
     return invoices.filter((inv) => {
-      // Must be a non-cancelled invoice (not a credit note itself)
-      if (inv.cancelled || inv.documentType === 'CREDIT_NOTE') return false;
+      // Must be a non-cancelled invoice (not a credit note itself).
+      // journalCancelled (modpostering) invoices are neutralised — they
+      // cannot be credited again.
+      if (inv.cancelled || inv.journalCancelled || inv.documentType === 'CREDIT_NOTE') return false;
       // Must be SENT or PAID
       if (inv.status !== 'SENT' && inv.status !== 'PAID') return false;
 
@@ -869,27 +875,10 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
     }
   }, [companyInfo, invoiceForm, editingInvoiceId, invoiceProjectId, createMode, originalInvoiceId, t, language, fetchInvoices, fetchCompanyInfo, handleMutationError, clearCreateDraft, clearEditDraftDraft]);
 
-  // Delete invoice
-  const handleDeleteInvoice = useCallback(async (id: string) => {
-    try {
-      const deleteRes = await fetch(`/api/invoices?id=${id}`, { method: 'DELETE' });
-      if (!deleteRes.ok) {
-        const isAccess = await handleMutationError(
-          deleteRes,
-          language === 'da' ? 'Slet faktura' : 'Delete invoice'
-        );
-      } else {
-        toast.success(t('invoiceDeleted'), {
-          description: language === 'da' ? 'Fakturaen er blevet slettet' : 'The invoice has been deleted',
-        });
-        fetchInvoices();
-      }
-    } catch (error) {
-      console.error('Failed to delete invoice:', error);
-    } finally {
-      setDeleteTarget(null);
-    }
-  }, [t, language, fetchInvoices, handleMutationError]);
+  // (Invoice deletion/cancellation from the sales list was REMOVED — all
+  // annulering now happens via modpostering in the financial journal, per
+  // bogføringsloven §10-12. The DELETE /api/invoices endpoint remains for
+  // API compatibility but is no longer reachable from this UI.)
 
   // Reset all data (company info, invoices, transactions)
   const handleResetAllData = useCallback(async () => {
@@ -1310,6 +1299,10 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
   // Overdue detection helper
   const getInvoiceDisplayStatus = useCallback((invoice: Invoice): string => {
     if (invoice.status === 'PAID' || invoice.status === 'CANCELLED') return invoice.status;
+    // Journal-cancelled (modpostering) invoices display as CANCELLED even
+    // though the Invoice row status is still SENT — the journal is the
+    // single source of truth for cancellation now.
+    if (invoice.journalCancelled) return 'CANCELLED';
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     if (new Date(invoice.dueDate) < today) return 'OVERDUE';
@@ -1339,8 +1332,10 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
       );
     }
     if (statusFilter !== 'all') {
-      if (statusFilter === 'OVERDUE') {
-        result = result.filter(inv => getInvoiceDisplayStatus(inv) === 'OVERDUE');
+      if (statusFilter === 'OVERDUE' || statusFilter === 'CANCELLED') {
+        // Display-status filters — CANCELLED includes journal-cancelled
+        // (modpostering) invoices whose row status is still SENT.
+        result = result.filter(inv => getInvoiceDisplayStatus(inv) === statusFilter);
       } else {
         result = result.filter(inv => inv.status === statusFilter);
       }
@@ -1350,7 +1345,7 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
 
   // Stats (with overdue awareness)
   const invoiceStats = useMemo(() => {
-    const active = tabInvoices.filter(i => i.status !== 'CANCELLED');
+    const active = tabInvoices.filter(i => i.status !== 'CANCELLED' && !i.journalCancelled && !i.cancelled);
     const now = new Date();
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
@@ -1511,8 +1506,8 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
 
   // Due date countdown helper (must be before early returns to satisfy hooks rules)
   const getDueDateCountdown = useCallback((invoice: Invoice): { text: string; isOverdue: boolean; isUrgent: boolean } => {
-    // Paid or cancelled invoices are never overdue regardless of due date
-    if (invoice.status === 'PAID' || invoice.status === 'CANCELLED') {
+    // Paid or cancelled invoices (incl. journal-cancelled) are never overdue
+    if (invoice.status === 'PAID' || invoice.status === 'CANCELLED' || invoice.journalCancelled || invoice.cancelled) {
       return { text: '', isOverdue: false, isUrgent: false };
     }
 
@@ -1553,10 +1548,10 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
       { value: 'SENT', label: t('sent'), count: tabInvoices.filter(i => i.status === 'SENT').length },
       { value: 'PAID', label: t('paid'), count: tabInvoices.filter(i => i.status === 'PAID').length },
       { value: 'OVERDUE', label: language === 'da' ? 'Forfalden' : 'Overdue', count: invoiceStats.overdueCount },
-      { value: 'CANCELLED', label: t('cancelled'), count: tabInvoices.filter(i => i.status === 'CANCELLED').length },
+      { value: 'CANCELLED', label: t('cancelled'), count: tabInvoices.filter(i => getInvoiceDisplayStatus(i) === 'CANCELLED').length },
     ];
     return pills;
-  }, [tabInvoices, invoiceStats.overdueCount, t, language]);
+  }, [tabInvoices, invoiceStats.overdueCount, t, language, getInvoiceDisplayStatus]);
 
   // Loading state
   if (isLoading) {
@@ -3298,7 +3293,7 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
             const countdown = getDueDateCountdown(invoice);
             // ── Project Mode: dim invoices not belonging to the active project ──
             const outsideProject = !!user.isProjectMode && !!user.activeProjectId && invoice.projectId !== user.activeProjectId;
-            const isCancelled = invoice.status === 'CANCELLED' || !!invoice.cancelled;
+            const isCancelled = invoice.status === 'CANCELLED' || !!invoice.cancelled || !!invoice.journalCancelled;
             return (
               <div
                 key={invoice.id}
@@ -3365,15 +3360,11 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                           <CheckCircle2 className="h-4 w-4 mr-2 text-green-500" />
                           {t('paid')}
                         </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onClick={() => handleUpdateStatus(invoice.id, 'CANCELLED')}
-                          disabled={invoice.status === 'CANCELLED'}
-                          className={invoice.status === 'CANCELLED' ? 'font-semibold bg-red-50 dark:bg-red-900/20' : ''}
-                        >
-                          <Ban className="h-4 w-4 mr-2 text-red-500" />
-                          {t('cancelled')}
-                        </DropdownMenuItem>
+                        {/* Cancellation is journal-only: the "Annuller" status
+                            item was removed — annullering sker via
+                            modpostering i finansjournalen (bogføringsloven
+                            §10-12). Journal-cancelled invoices still show
+                            the Annulleret badge via display status. */}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
@@ -3473,37 +3464,9 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                     <Printer className="h-3.5 w-3.5" />
                     {language === 'da' ? 'Print' : 'Print'}
                   </Button>
-                  <div className="ml-auto">
-                    <AlertDialog open={deleteTarget === invoice.id} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-                      <AlertDialogTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setDeleteTarget(invoice.id)}
-                          className="h-7 px-2 text-xs text-gray-500 hover:text-red-500 gap-1"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740]">
-                        <AlertDialogHeader>
-                          <AlertDialogTitle className="dark:text-white">{t('deleteInvoice')}</AlertDialogTitle>
-                          <AlertDialogDescription className="dark:text-gray-400">
-                            {t('deleteInvoiceConfirm')}
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel className="dark:bg-white/5">{language === 'da' ? 'Fortryd' : 'Cancel'}</AlertDialogCancel>
-                          <AlertDialogAction
-                            onClick={() => handleDeleteInvoice(invoice.id)}
-                            className="bg-red-500 hover:bg-red-600"
-                          >
-                            {language === 'da' ? 'Ja Annuller' : 'Yes, Cancel'}
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
-                  </div>
+                  {/* "Annuller faktura" (trash) action removed — ALL
+                      cancellation now happens via modpostering in the
+                      financial journal (bogføringsloven §10-12). */}
                 </div>
               </div>
             );
@@ -3593,7 +3556,7 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                     const countdown = getDueDateCountdown(invoice);
                     // ── Project Mode: dim invoices not belonging to the active project ──
                     const outsideProject = !!user.isProjectMode && !!user.activeProjectId && invoice.projectId !== user.activeProjectId;
-                    const isCancelled = invoice.status === 'CANCELLED' || !!invoice.cancelled;
+                    const isCancelled = invoice.status === 'CANCELLED' || !!invoice.cancelled || !!invoice.journalCancelled;
                     return (
                       <TableRow
                         key={invoice.id}
@@ -3687,15 +3650,8 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                                   <CheckCircle2 className="h-4 w-4 mr-2 text-green-500" />
                                   {t('paid')}
                                 </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  onClick={() => handleUpdateStatus(invoice.id, 'CANCELLED')}
-                                  disabled={invoice.status === 'CANCELLED'}
-                                  className={invoice.status === 'CANCELLED' ? 'font-semibold bg-red-50 dark:bg-red-900/20' : ''}
-                                >
-                                  <Ban className="h-4 w-4 mr-2 text-red-500" />
-                                  {t('cancelled')}
-                                </DropdownMenuItem>
+                                {/* Cancellation is journal-only — the "Annuller"
+                                    status item was removed (see mobile note). */}
                               </DropdownMenuContent>
                             </DropdownMenu>
                             <Button
@@ -3758,35 +3714,8 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                                 </TooltipContent>
                               </Tooltip>
                             </TooltipProvider>
-                            <AlertDialog open={deleteTarget === invoice.id} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-                              <AlertDialogTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setDeleteTarget(invoice.id)}
-                                  className="text-gray-400 hover:text-red-500"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent className="bg-white dark:bg-[#1a1f1e] dark:border-[#232740]">
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle className="dark:text-white">{t('deleteInvoice')}</AlertDialogTitle>
-                                  <AlertDialogDescription className="dark:text-gray-400">
-                                    {t('deleteInvoiceConfirm')}
-                                  </AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel className="dark:bg-white/5">{language === 'da' ? 'Fortryd' : 'Cancel'}</AlertDialogCancel>
-                                  <AlertDialogAction
-                                    onClick={() => handleDeleteInvoice(invoice.id)}
-                                    className="bg-red-500 hover:bg-red-600"
-                                  >
-                                    {language === 'da' ? 'Ja Annuller' : 'Yes, Cancel'}
-                                  </AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                            {/* "Annuller faktura" (trash) action removed —
+                                cancellation is journal-only now. */}
                           </div>
                         </TableCell>
                       </TableRow>

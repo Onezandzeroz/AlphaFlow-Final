@@ -23,13 +23,19 @@ export const GET = withGuard(
 
       const isCreditNote = tx.documentType === 'PURCHASE_CREDIT_NOTE' || Number(tx.amount) < 0;
 
-      // Fetch linked JournalEntry with account details (including group for VAT identification)
+      // Fetch linked JournalEntry with account details (including group for VAT identification).
+      // NOTE: `cancelled: false` is deliberately NOT filtered here — when a
+      // purchase's journal entry has been reversed (modpostering) from the
+      // financial journal, the ORIGINAL entry is marked cancelled=true. The
+      // preview must still show the original data (greyed out + "ANNULLERET"
+      // overlay in the dialog — see posted-einvoices-list.tsx), which lives
+      // on that cancelled entry. The reversal entry has reference
+      // `REVERSAL-…` so it never matches these exact `TX-` lookups.
       const shortId = tx.id.slice(0, 8);
       const je = await db.journalEntry.findFirst({
         where: {
           ...tenantFilter(ctx),
           status: 'POSTED',
-          cancelled: false,
           OR: [
             { reference: `TX-${tx.id}` },
             { reference: `TX-${shortId}` },
@@ -43,7 +49,9 @@ export const GET = withGuard(
             orderBy: { createdAt: 'asc' },
           },
         },
+        orderBy: { createdAt: 'asc' },
       });
+      const jeCancelled = !!je?.cancelled;
 
       // Fetch company info
       const company = ctx.activeCompanyId
@@ -110,6 +118,11 @@ export const GET = withGuard(
         description: tx.description,
         currency: tx.currency,
         isCreditNote,
+        // Cancellation state from the linked journal entry (set when a
+        // modpostering neutralises the purchase). Drives the greyed-out
+        // styling + red "ANNULLERET" overlay in the preview dialog.
+        cancelled: jeCancelled || !!tx.cancelled,
+        cancelReason: je?.cancelReason ?? (tx.cancelled ? tx.cancelReason : null),
         lines,
         subtotal,
         vatTotal,

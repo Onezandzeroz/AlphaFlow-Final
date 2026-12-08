@@ -31,12 +31,18 @@ export const GET = withGuard(
       // Manual purchases get a paired POSTED JournalEntry at creation
       // time with reference `TX-${id.slice(0, 8)}`. Some legacy rows
       // may also use the full id — match both.
+      //
+      // `cancelled: false` is deliberately NOT filtered: when the JE has
+      // been reversed (modpostering) from the financial journal, the
+      // ORIGINAL entry is cancelled=true — the PDF must still render the
+      // original data (the user can see the receipt of what was cancelled).
+      // The reversal entry has reference `REVERSAL-…` so it never matches
+      // these exact `TX-` lookups.
       const shortId = tx.id.slice(0, 8);
       const je = await db.journalEntry.findFirst({
         where: {
           ...tenantFilter(ctx),
           status: 'POSTED',
-          cancelled: false,
           OR: [
             { reference: `TX-${tx.id}` },
             { reference: `TX-${shortId}` },
@@ -50,6 +56,7 @@ export const GET = withGuard(
             orderBy: { createdAt: 'asc' },
           },
         },
+        orderBy: { createdAt: 'asc' },
       });
 
       // ── 3) Fetch the active company for the header ──

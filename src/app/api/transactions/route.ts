@@ -147,6 +147,64 @@ export const GET = withGuard({
     });
     const allTransactions = [...receivedAsTransactions, ...transactions];
 
+    // ── JE-cancelled detection (journal modpostering) ──────────────────
+    // When a purchase's journal entry is reversed (modpostering) from the
+    // financial journal, the JOURNAL ENTRY is marked cancelled=true while
+    // the Transaction row itself stays cancelled=false. The unified
+    // purchase list needs to know about the cancellation to grey the row
+    // out (matching the journal) — this lookup finds the cancelled ORIGINAL
+    // JEs (reference `TX-<id8>`) and flags the matching transactions.
+    // The reversal JEs have references `REVERSAL-…` so they never match.
+    //
+    // The gross (brutto) amount is recovered from the cancelled JE's
+    // bank/creditor line so mixed-VAT purchases still display the correct
+    // gross even though the generic enrichment below skips cancelled JEs.
+    if (ctx.activeCompanyId && transactions.length > 0) {
+      const partialRefs = transactions.map(t => `TX-${t.id.slice(0, 8)}`);
+      const cancelledJEs = await db.journalEntry.findMany({
+        where: {
+          companyId: ctx.activeCompanyId,
+          status: 'POSTED',
+          cancelled: true,
+          OR: partialRefs.map(ref => ({ reference: { startsWith: ref } })),
+        },
+        include: {
+          lines: { include: { account: { select: { group: true } } } },
+        },
+      });
+      for (const je of cancelledJEs) {
+        const ref = je.reference ?? '';
+        if (!ref.startsWith('TX-')) continue;
+        // Match back to the transaction — prefer the exact reference match
+        // (`TX-<id8>`), fall back to `TX-<full id>` (legacy rows).
+        const tx = transactions.find(
+          t => `TX-${t.id.slice(0, 8)}` === ref || `TX-${t.id}` === ref
+        );
+        if (!tx) continue;
+
+        let grossAmount: number | null = null;
+        for (const line of je.lines) {
+          const group = line.account?.group;
+          if (group === 'CASH' || group === 'BANK') {
+            const amt = Math.abs((Number(line.debit) || 0) - (Number(line.credit) || 0));
+            if (amt > 0.005) grossAmount = Math.round(amt * 100) / 100;
+          }
+        }
+
+        const t = allTransactions.find(x => x.id === tx.id) as
+          | { jeCancelled?: boolean; grossAmount?: number | null; cancelReason?: string | null }
+          | undefined;
+        if (t) {
+          t.jeCancelled = true;
+          if (grossAmount != null) t.grossAmount = grossAmount;
+          // Surface the JE's cancel reason (e.g. the modpostering reason) so
+          // the purchase list row tooltip + mapping can show it. Only set
+          // when the Transaction itself doesn't already carry a reason.
+          if (!t.cancelReason) t.cancelReason = je.cancelReason ?? null;
+        }
+      }
+    }
+
     // Enrich manual transactions with journal-entry-derived VAT data.
     // E-invoice entries already carry their authoritative journalVAT above
     // (their JE reference is the invoice number, not `TX-`, so the generic
@@ -175,7 +233,13 @@ export const GET = withGuard({
             // Gross amount (brutto) from the JE's bank/creditor line —
             // correct for mixed-rate purchases where vatPercent alone can't
             // compute the right gross. Used by the purchase list stat cards.
-            grossAmount: jeVAT?.grossAmount ?? null,
+            // For JE-cancelled purchases the gross was already recovered
+            // from the CANCELLED JE's bank line above (the enrichment skips
+            // cancelled JEs) — prefer that value when present.
+            grossAmount: t.grossAmount ?? jeVAT?.grossAmount ?? null,
+            // JE-cancelled flag (journal modpostering) — set above; false
+            // for everything the lookup didn't flag.
+            jeCancelled: t.jeCancelled ?? false,
           };
         });
         return NextResponse.json({ transactions: enriched });

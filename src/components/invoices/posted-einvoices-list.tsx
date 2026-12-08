@@ -74,6 +74,11 @@ interface PurchasePreviewData {
   description: string;
   currency: string;
   isCreditNote: boolean;
+  /** true = the purchase's journal entry was neutralised by a modpostering
+   *  (or the Transaction itself was cancelled). Drives the greyed-out
+   *  receipt + red "ANNULLERET" overlay in the preview dialog. */
+  cancelled?: boolean;
+  cancelReason?: string | null;
   lines: PurchasePreviewLine[];
   subtotal: number;
   vatTotal: number;
@@ -114,6 +119,18 @@ export interface ReceivedInvoice {
   source?: 'manual' | 'einvoice';
   /** Receipt attachment path — only set for manual purchases. */
   receiptImage?: string | null;
+  /** true = cancelled (manual purchase whose Transaction was cancelled, or
+   *  whose journal entry was neutralised by a modpostering). The row is
+   *  rendered greyed out + struck-through with a red "Annulleret" badge,
+   *  exactly like the financial journal. */
+  cancelled?: boolean;
+  cancelReason?: string | null;
+  /** E-invoices only: the linked JournalEntry was cancelled via a
+   *  modpostering (ReceivedInvoice row itself stays POSTED/SETTLED).
+   *  Set by /api/invoices/received. Same greyed-out treatment as
+   *  `cancelled`. */
+  journalCancelled?: boolean;
+  journalCancelReason?: string | null;
 }
 
 interface PostedEInvoicesListProps {
@@ -128,6 +145,16 @@ function signedAmountOf(ri: ReceivedInvoice): number {
   const amount = Number(ri.payableAmount) || 0;
   const isCreditNote = ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
   return isCreditNote ? -amount : amount;
+}
+
+/** Row-level cancellation state — manual purchases (cancelled flag set by
+ *  manualPurchaseToUnified from Transaction.cancelled OR jeCancelled) plus
+ *  e-invoices whose linked JournalEntry was cancelled via a modpostering
+ *  (journalCancelled from /api/invoices/received). Cancelled rows render
+ *  greyed out + struck-through with a red "Annulleret" badge, exactly
+ *  like the financial journal — and are excluded from stats/chips. */
+function isRowCancelled(ri: ReceivedInvoice): boolean {
+  return !!ri.cancelled || !!ri.journalCancelled;
 }
 
 /** Trigger a browser download for an in-memory blob (mirrors the sales
@@ -178,33 +205,45 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
     [invoices]
   );
 
-  // Summary stats for the cards above the table (signed amounts, all rows)
+  // Summary stats for the cards above the table (signed amounts).
+  // CANCELLED rows are excluded — a cancelled purchase is neutralised by
+  // its modpostering and must not count towards Total/Ubetalt/Betalt.
   const stats = useMemo(() => {
-    const total = sorted.reduce((sum, ri) => sum + signedAmountOf(ri), 0);
-    const unpaid = sorted
+    const active = sorted.filter((ri) => !isRowCancelled(ri));
+    const total = active.reduce((sum, ri) => sum + signedAmountOf(ri), 0);
+    const unpaid = active
       .filter((ri) => ri.status !== 'SETTLED')
       .reduce((sum, ri) => sum + signedAmountOf(ri), 0);
-    const settled = sorted
+    const settled = active
       .filter((ri) => ri.status === 'SETTLED')
       .reduce((sum, ri) => sum + signedAmountOf(ri), 0);
     return { total, unpaid, settled };
   }, [sorted]);
 
-  // Filter chip counts (from the full list, not the search-filtered one)
+  // Filter chip counts (from the full list, not the search-filtered one).
+  // "Alle" counts everything incl. cancelled (they stay visible, greyed
+  // out); the status chips count active documents only.
   const counts = useMemo(
-    () => ({
-      all: sorted.length,
-      posted: sorted.filter((ri) => ri.status === 'POSTED').length,
-      settled: sorted.filter((ri) => ri.status === 'SETTLED').length,
-      unpaid: sorted.filter((ri) => ri.status !== 'SETTLED').length,
-    }),
+    () => {
+      const active = sorted.filter((ri) => !isRowCancelled(ri));
+      return {
+        all: sorted.length,
+        posted: active.filter((ri) => ri.status === 'POSTED').length,
+        settled: active.filter((ri) => ri.status === 'SETTLED').length,
+        unpaid: active.filter((ri) => ri.status !== 'SETTLED').length,
+      };
+    },
     [sorted]
   );
 
-  // Apply search (supplier name or invoice number, case-insensitive) + status filter
+  // Apply search (supplier name or invoice number, case-insensitive) + status filter.
+  // Cancelled rows only appear in the "Alle" view — status chips focus on
+  // active documents (a cancelled purchase is neither bogført/aktiv nor
+  // betalt/afstemt in a meaningful sense).
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sorted.filter((ri) => {
+      if (statusFilter !== 'all' && isRowCancelled(ri)) return false;
       if (statusFilter === 'posted' && ri.status !== 'POSTED') return false;
       if (statusFilter === 'settled' && ri.status !== 'SETTLED') return false;
       if (statusFilter === 'unpaid' && ri.status === 'SETTLED') return false;
@@ -480,6 +519,8 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                   const isCreditNote =
                     ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
                   const isManual = ri.source === 'manual';
+                  const rowCancelled = isRowCancelled(ri);
+                  const rowCancelReason = ri.cancelReason || ri.journalCancelReason || null;
                   const signedAmount = signedAmountOf(ri);
                   const hasAnyXml = ri.rawXml || ri.responseXml;
                   const eyeTitle = isManual
@@ -493,7 +534,15 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         ? (isDa ? 'Download XML' : 'Download XML')
                         : (isDa ? 'Ingen XML tilgængelig' : 'No XML available'));
                   return (
-                    <TableRow key={ri.id} className="border-b border-gray-50/50 table-row-teal-hover">
+                    <TableRow
+                      key={ri.id}
+                      className={cn(
+                        'border-b border-gray-50/50 table-row-teal-hover',
+                        // Cancelled (modpostering) — dimmed exactly like the
+                        // financial journal: greyed background + reduced opacity.
+                        rowCancelled && 'opacity-60 bg-gray-50/50 dark:bg-gray-800/30'
+                      )}
+                    >
                       <TableCell>
                         {isCreditNote ? (
                           <div className="h-8 w-8 rounded-lg bg-green-50 dark:bg-green-900/20 flex items-center justify-center">
@@ -507,12 +556,18 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           </div>
                         )}
                       </TableCell>
-                      <TableCell className="font-medium text-gray-900 dark:text-white">
+                      <TableCell className={cn(
+                        'font-medium text-gray-900 dark:text-white',
+                        rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
+                      )}>
                         {ri.supplierName}
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {ri.invoiceNumber ? (
-                          <span className="font-mono text-xs inline-flex items-center gap-1.5">
+                          <span className={cn(
+                            'font-mono text-xs inline-flex items-center gap-1.5',
+                            rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
+                          )}>
                             {isManual && (
                               <span className="text-[9px] px-1 py-0.5 rounded bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400">
                                 {isDa ? 'Ref.' : 'Ref.'}
@@ -524,10 +579,11 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           <span className="text-gray-400 dark:text-gray-500">—</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-sm">{td(new Date(ri.issueDate))}</TableCell>
+                      <TableCell className={cn('text-sm', rowCancelled && 'text-gray-400 dark:text-gray-500')}>{td(new Date(ri.issueDate))}</TableCell>
                       <TableCell className={cn(
                         'text-right font-semibold tabular-nums',
-                        isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400',
+                        rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
                       )}>
                         {tc(signedAmount)}
                       </TableCell>
@@ -551,29 +607,45 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1 flex-wrap">
-                          <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
-                            <CheckCircle className="h-3 w-3" />
-                            {isDa ? 'Bogført' : 'Posted'}
-                          </Badge>
-                          {/* Payment status badge */}
-                          {ri.status === 'SETTLED' ? (
-                            <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20" title={ri.settledAt ? new Date(ri.settledAt).toLocaleDateString() : undefined}>
-                              {isDa ? 'Betalt' : 'Paid'}
+                          {rowCancelled ? (
+                            /* Cancelled (modpostering) — red badge like the
+                             * journal; payment/reconciliation badges are
+                             * meaningless for a neutralised purchase. */
+                            <Badge
+                              variant="outline"
+                              className="text-[10px] font-medium gap-1 bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 border-red-500/20 shrink-0"
+                              title={rowCancelReason ?? undefined}
+                            >
+                              <XCircle className="h-3 w-3" />
+                              {isDa ? 'Annulleret' : 'Cancelled'}
                             </Badge>
                           ) : (
-                            <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                              {isDa ? 'Ubetalt' : 'Unpaid'}
-                            </Badge>
-                          )}
-                          {/* Reconciliation status badge */}
-                          {ri.status === 'SETTLED' ? (
-                            <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
-                              {isDa ? 'Afstemt' : 'Matched'}
-                            </Badge>
-                          ) : (
-                            <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                              {isDa ? 'Uafstemt' : 'Unmatched'}
-                            </Badge>
+                            <>
+                              <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
+                                <CheckCircle className="h-3 w-3" />
+                                {isDa ? 'Bogført' : 'Posted'}
+                              </Badge>
+                              {/* Payment status badge */}
+                              {ri.status === 'SETTLED' ? (
+                                <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20" title={ri.settledAt ? new Date(ri.settledAt).toLocaleDateString() : undefined}>
+                                  {isDa ? 'Betalt' : 'Paid'}
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                                  {isDa ? 'Ubetalt' : 'Unpaid'}
+                                </Badge>
+                              )}
+                              {/* Reconciliation status badge */}
+                              {ri.status === 'SETTLED' ? (
+                                <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
+                                  {isDa ? 'Afstemt' : 'Matched'}
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                                  {isDa ? 'Uafstemt' : 'Unmatched'}
+                                </Badge>
+                              )}
+                            </>
                           )}
                         </div>
                       </TableCell>
@@ -634,8 +706,15 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                               </DropdownMenuItem>
                               {/* Mark as paid / unpaid — manual purchases are
                                   settled via bank reconciliation, so we
-                                  surface an info item instead of an action. */}
-                              {isManual ? (
+                                  surface an info item instead of an action.
+                                  Cancelled rows: payment state is locked
+                                  (the modpostering neutralises everything). */}
+                              {rowCancelled ? (
+                                <DropdownMenuItem disabled>
+                                  <XCircle className="h-4 w-4 mr-2 text-gray-400" />
+                                  {isDa ? 'Annulleret — betaling låst' : 'Cancelled — payment locked'}
+                                </DropdownMenuItem>
+                              ) : isManual ? (
                                 <DropdownMenuItem disabled>
                                   <Info className="h-4 w-4 mr-2 text-gray-400" />
                                   {isDa ? 'Betaling via bankafstemning' : 'Payment via bank reconciliation'}
@@ -668,6 +747,8 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
               const isCreditNote =
                 ri.documentType === 'CREDIT_NOTE' || ri.documentType === 'SELF_BILLED';
               const isManual = ri.source === 'manual';
+              const rowCancelled = isRowCancelled(ri);
+              const rowCancelReason = ri.cancelReason || ri.journalCancelReason || null;
               const signedAmount = signedAmountOf(ri);
               const hasAnyXml = ri.rawXml || ri.responseXml;
               const eyeTitle = isManual
@@ -683,15 +764,26 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
               return (
                 <div
                   key={ri.id}
-                  className="bg-white dark:bg-[#1a1f1e] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-white/5"
+                  className={cn(
+                    'bg-white dark:bg-[#1a1f1e] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-white/5',
+                    // Cancelled (modpostering) — dimmed like the journal
+                    rowCancelled && 'opacity-60 bg-gray-50 dark:bg-gray-800/40'
+                  )}
+                  title={rowCancelled && rowCancelReason ? rowCancelReason : undefined}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate text-gray-900 dark:text-white">
+                      <p className={cn(
+                        'text-sm font-medium truncate text-gray-900 dark:text-white',
+                        rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
+                      )}>
                         {ri.supplierName}
                       </p>
                       {ri.invoiceNumber && (
-                        <p className="text-xs text-gray-500 dark:text-gray-400 font-mono">
+                        <p className={cn(
+                          'text-xs text-gray-500 dark:text-gray-400 font-mono',
+                          rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
+                        )}>
                           {ri.invoiceNumber}
                         </p>
                       )}
@@ -717,35 +809,47 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                             {ri.format === 'PEPPOL_BIS' ? 'Peppol' : 'OIOUBL'}
                           </Badge>
                         )}
-                        <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
-                          {isDa ? 'Bogført' : 'Posted'}
-                        </Badge>
-                        {/* Payment status badge */}
-                        {ri.status === 'SETTLED' ? (
-                          <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
-                            {isDa ? 'Betalt' : 'Paid'}
+                        {rowCancelled ? (
+                          /* Cancelled (modpostering) — red badge like the
+                           * journal; payment/reconciliation badges hidden. */
+                          <Badge className="bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 text-[10px] gap-1 border-red-500/20">
+                            <XCircle className="h-3 w-3" />
+                            {isDa ? 'Annulleret' : 'Cancelled'}
                           </Badge>
                         ) : (
-                          <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                            {isDa ? 'Ubetalt' : 'Unpaid'}
-                          </Badge>
-                        )}
-                        {/* Reconciliation status badge */}
-                        {ri.status === 'SETTLED' ? (
-                          <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
-                            {isDa ? 'Afstemt' : 'Matched'}
-                          </Badge>
-                        ) : (
-                          <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                            {isDa ? 'Uafstemt' : 'Unmatched'}
-                          </Badge>
+                          <>
+                            <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
+                              {isDa ? 'Bogført' : 'Posted'}
+                            </Badge>
+                            {/* Payment status badge */}
+                            {ri.status === 'SETTLED' ? (
+                              <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
+                                {isDa ? 'Betalt' : 'Paid'}
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                                {isDa ? 'Ubetalt' : 'Unpaid'}
+                              </Badge>
+                            )}
+                            {/* Reconciliation status badge */}
+                            {ri.status === 'SETTLED' ? (
+                              <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
+                                {isDa ? 'Afstemt' : 'Matched'}
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                                {isDa ? 'Uafstemt' : 'Unmatched'}
+                              </Badge>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
                     <div className="text-right">
                       <p className={cn(
                         'text-base font-bold tabular-nums',
-                        isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        isCreditNote ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400',
+                        rowCancelled && 'text-gray-400 dark:text-gray-500 line-through'
                       )}>
                         {tc(signedAmount)}
                       </p>
@@ -809,8 +913,14 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                           </DropdownMenuItem>
                           {/* Mark as paid / unpaid — manual purchases are
                               settled via bank reconciliation, so we
-                              surface an info item instead of an action. */}
-                          {isManual ? (
+                              surface an info item instead of an action.
+                              Cancelled rows: payment state is locked. */}
+                          {rowCancelled ? (
+                            <DropdownMenuItem disabled>
+                              <XCircle className="h-4 w-4 mr-2 text-gray-400" />
+                              {isDa ? 'Annulleret — betaling låst' : 'Cancelled — payment locked'}
+                            </DropdownMenuItem>
+                          ) : isManual ? (
                             <DropdownMenuItem disabled>
                               <Info className="h-4 w-4 mr-2 text-gray-400" />
                               {isDa ? 'Betaling via bankafstemning' : 'Payment via bank reconciliation'}
@@ -941,13 +1051,38 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       ? (isDa ? 'Forhåndsvisning af købskreditnota' : 'Purchase credit note preview')
                       : (isDa ? 'Forhåndsvisning af købsfaktura' : 'Purchase invoice preview')}
                   </DialogTitle>
+                  {previewData.cancelled && (
+                    <Badge variant="outline" className="text-xs font-medium gap-1 bg-red-500/10 text-red-600 dark:bg-red-500/20 dark:text-red-400 border-red-500/20 shrink-0">
+                      <XCircle className="h-3.5 w-3.5" />
+                      {isDa ? 'Annulleret' : 'Cancelled'}
+                    </Badge>
+                  )}
                 </div>
+                {previewData.cancelled && (
+                  <p className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1.5 mt-1 flex-wrap">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {isDa
+                        ? 'Denne postering er annulleret — en modpostering har neutraliseret den (bogføringsloven §10-12). Data vises som historik.'
+                        : 'This entry has been cancelled — a reversal entry has neutralised it (Bookkeeping Act §10-12). Data shown for history.'}
+                    </span>
+                    {previewData.cancelReason && !previewData.cancelReason.startsWith('SYSTEM:') && (
+                      <span className="font-medium">({previewData.cancelReason})</span>
+                    )}
+                  </p>
+                )}
               </DialogHeader>
 
-              {/* Receipt-style content — 800px wide (same as sales invoice preview) */}
+              {/* Receipt-style content — 800px wide (same as sales invoice preview).
+                  When cancelled: the original data is shown greyed out
+                  (opacity + grayscale) with a bold semi-transparent red
+                  "ANNULLERET" stamp across the preview. */}
               <div className="flex justify-center py-2">
-                <div style={{ width: '800px' }}>
-                  <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-8 bg-white dark:bg-[#1a1f1e]">
+                <div style={{ width: '800px' }} className="relative">
+                  <div className={cn(
+                    'border border-gray-200 dark:border-gray-700 rounded-xl p-8 bg-white dark:bg-[#1a1f1e]',
+                    previewData.cancelled && 'opacity-60 grayscale'
+                  )}>
                     {/* Header */}
                     <div className="flex justify-between items-start mb-6">
                       <div>
@@ -1034,6 +1169,24 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                       <p className="text-xs text-gray-400 dark:text-gray-500">AlphaFlow Regnskab & Bogføring</p>
                     </div>
                   </div>
+
+                  {/* ── ANNULLERET stamp — bold semi-transparent red text in
+                      ALL CAPS across the preview (only when cancelled) ── */}
+                  {previewData.cancelled && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none" aria-hidden="true">
+                      <div className="-rotate-12 flex flex-col items-center gap-2">
+                        <span
+                          className="font-extrabold uppercase tracking-[0.18em] text-center leading-none text-6xl sm:text-7xl text-red-600/80 dark:text-red-500/80"
+                          style={{ textShadow: '0 2px 24px rgba(220, 38, 38, 0.25)' }}
+                        >
+                          Annulleret
+                        </span>
+                        <span className="border-4 border-red-600/60 dark:border-red-500/60 rounded-md px-4 py-1 text-sm font-bold uppercase tracking-[0.3em] text-red-600/80 dark:text-red-500/80">
+                          {isDa ? 'Neutraliseret af modpostering' : 'Neutralised by reversal'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </>
