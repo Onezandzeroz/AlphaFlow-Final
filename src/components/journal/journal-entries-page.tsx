@@ -44,6 +44,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
+import { Switch } from '@/components/ui/switch';
 import { PageHeader } from '@/components/shared/page-header';
 import { useAccessErrorHandler } from '@/hooks/use-access-error-handler';
 import { useWriteAccessGuard } from '@/hooks/use-write-access-guard';
@@ -237,6 +238,30 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  // ── Strict chronological view toggle ──────────────────────────────
+  // OFF (default): payment entries (reference `{invoiceNumber}-IND`)
+  // render indented beneath their invoice entry — related entries stay
+  // together in the journal. ON: strict flat chronological order (each
+  // entry at its own date position). Persisted per browser so the
+  // preference survives reloads.
+  const [strictChronological, setStrictChronological] = useState(false);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('journal:strictChronological') === '1') {
+        setStrictChronological(true);
+      }
+    } catch {
+      /* localStorage unavailable — keep default */
+    }
+  }, []);
+  const toggleStrictChronological = useCallback((checked: boolean) => {
+    setStrictChronological(checked);
+    try {
+      localStorage.setItem('journal:strictChronological', checked ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   // Expanded entries
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -438,6 +463,54 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
         )
     );
   }, [entries, searchQuery]);
+
+  // ── Payment nesting: IND entries under their invoice ────────────
+  // Purely PRESENTATIONAL grouping — data, ordering, voucher numbers and
+  // the hash chain are untouched. A payment JE (reference
+  // `{invoiceNumber}-IND`, e.g. "NE-2025-0018-IND") nests beneath its
+  // invoice JE (reference = invoiceNumber) so the invoice and its
+  // settlement travel together in the list. Each child keeps its OWN
+  // real date + bilagsnr on the row, so the chronology stays fully
+  // auditable.
+  //
+  // Guards:
+  //   - Only pairs where BOTH sides are in the current filtered view nest
+  //     together — otherwise the payment renders standalone at its own
+  //     position (graceful degradation for date filters/search).
+  //   - Invoice-number references never match the TX-/REVERSAL-TX- pattern,
+  //     so these entries are always STANDALONE groups in
+  //     groupByCancellation — the nesting never collides with the
+  //     cancelled-pair collapsing.
+  //   - Entirely bypassed when the strict-chronological toggle is ON.
+  const { indChildrenMap, indChildEntryIds } = useMemo(() => {
+    const parentByRef = new Map<string, JournalEntry>();
+    for (const e of filteredEntries) {
+      // Parents: entries whose reference is an invoice/credit-note number
+      // (not itself a payment `-IND` reference)
+      if (e.reference && !e.reference.endsWith('-IND')) {
+        parentByRef.set(e.reference, e);
+      }
+    }
+    const childrenMap = new Map<string, JournalEntry[]>();
+    const childIds = new Set<string>();
+    for (const e of filteredEntries) {
+      const ref = e.reference;
+      if (!ref || !ref.endsWith('-IND')) continue;
+      const parentRef = ref.slice(0, -'-IND'.length);
+      if (parentByRef.has(parentRef)) {
+        const list = childrenMap.get(parentRef) ?? [];
+        list.push(e);
+        childrenMap.set(parentRef, list);
+        childIds.add(e.id);
+      }
+    }
+    // Children render oldest-first beneath their parent
+    for (const [ref, list] of childrenMap) {
+      list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      childrenMap.set(ref, list);
+    }
+    return { indChildrenMap: childrenMap, indChildEntryIds: childIds };
+  }, [filteredEntries]);
 
   // Group entries into cancellation pairs (original + reversal collapsed together)
   // and standalone entries. This improves overview by not letting cancelled
@@ -1087,6 +1160,33 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                 aria-label={isDanish ? 'Til dato' : 'To date'}
               />
             </MobileFilterDropdown>
+
+            {/* Strict chronological view toggle.
+                OFF (default): indbetalinger (-IND) grupperes let indrykket
+                under deres faktura — sammenhørende poster holdes sammen.
+                ON: strengt kronologisk rækkefølge (poster på deres egen
+                datoposition). Prefteringen gemmes i localStorage. */}
+            <div
+              className="flex items-center gap-2 shrink-0"
+              title={
+                isDanish
+                  ? 'Strengt kronologisk: indbetalinger vises ved deres egen dato i stedet for grupperet under fakturaen'
+                  : 'Strict chronological: payments shown at their own date instead of grouped under their invoice'
+              }
+            >
+              <Switch
+                id="journal-strict-chronological"
+                checked={strictChronological}
+                onCheckedChange={toggleStrictChronological}
+                aria-label={isDanish ? 'Kronologisk visning' : 'Chronological view'}
+              />
+              <label
+                htmlFor="journal-strict-chronological"
+                className="text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none whitespace-nowrap"
+              >
+                {isDanish ? 'Kronologisk visning' : 'Chronological view'}
+              </label>
+            </div>
           </div>
 
           {/* Results count */}
@@ -1626,8 +1726,38 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   );
                 }
 
-                // ── Standalone entry: render normally ──
+                // ── Standalone entry ──
                 if (group.standalone) {
+                  // Strict chronological mode: flat list — every entry
+                  // renders at its own date position (no nesting).
+                  if (strictChronological) {
+                    return renderEntry(group.standalone);
+                  }
+                  // Grouped mode: a payment whose parent invoice is visible
+                  // renders UNDER the parent — skip it here (it is emitted
+                  // with its parent's group below).
+                  if (indChildEntryIds.has(group.standalone.id)) return null;
+                  // Parent invoice with payment(s): render the invoice +
+                  // its IND children indented beneath it (connector border
+                  // on the left, child keeps its own date + bilagsnr).
+                  const indChildren = group.standalone.reference
+                    ? indChildrenMap.get(group.standalone.reference) ?? []
+                    : [];
+                  if (indChildren.length > 0) {
+                    return (
+                      <div key={`indgrp-${group.standalone.id}`}>
+                        {renderEntry(group.standalone)}
+                        {indChildren.map((child) => (
+                          <div
+                            key={`ind-${child.id}`}
+                            className="ml-3 sm:ml-5 border-l-2 border-gray-200 dark:border-gray-700"
+                          >
+                            {renderEntry(child)}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }
                   return renderEntry(group.standalone);
                 }
 
