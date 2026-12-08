@@ -109,7 +109,18 @@ export const GET = withGuard(
       const companyData = ctx.activeCompanyId
         ? await db.company.findUnique({
             where: { id: ctx.activeCompanyId },
-            select: { name: true, cvrNumber: true, address: true, email: true, phone: true },
+            select: {
+              name: true,
+              cvrNumber: true,
+              address: true,
+              city: true,
+              postalCode: true,
+              email: true,
+              phone: true,
+              bankName: true,
+              bankAccount: true,
+              bankRegistration: true,
+            },
           })
         : null;
 
@@ -264,8 +275,8 @@ export const GET = withGuard(
       // XSD: AddressStructure requires StreetName, City, PostalCode, Country
       const companyAddressNode = company.ele('Address');
       companyAddressNode.ele('StreetName').txt(companyAddress || 'Unknown');
-      companyAddressNode.ele('City').txt('Unknown');
-      companyAddressNode.ele('PostalCode').txt('0000');
+      companyAddressNode.ele('City').txt(companyData?.city || 'Unknown');
+      companyAddressNode.ele('PostalCode').txt(companyData?.postalCode || '0000');
       companyAddressNode.ele('Country').txt('DK');
 
       // TaxRegistration (TaxIDStructure) — TaxRegistrationNumber FIRST, then TaxType
@@ -274,10 +285,16 @@ export const GET = withGuard(
       taxReg.ele('TaxType').txt('VAT');
       taxReg.ele('Country').txt('DK');
 
-      // BankAccount — mandatory per XSD (maxOccurs unbounded). We emit a
-      // single placeholder since AlphaFlow doesn't yet store bank accounts.
+      // BankAccount — mandatory per XSD (maxOccurs unbounded).
+      // Build an IBAN-like identifier from the company's bank registration
+      // and account number when available; otherwise emit a placeholder.
+      const bankReg = companyData?.bankRegistration || '';
+      const bankAcctNum = companyData?.bankAccount || '';
+      const iban = bankReg && bankAcctNum
+        ? `DK${bankReg}${bankAcctNum.replace(/\s/g, '')}`
+        : 'DK0000000000000000';
       const bankAcct = company.ele('BankAccount');
-      bankAcct.ele('IBANNumber').txt('DK0000000000000000');
+      bankAcct.ele('IBANNumber').txt(iban);
 
       // DefaultCurrencyCode (mandatory after Company)
       header.ele('DefaultCurrencyCode').txt('DKK');
@@ -337,17 +354,83 @@ export const GET = withGuard(
               { id: '7000', name: 'Øvrige driftsomkostninger', type: 'Expense' },
             ];
 
+      // ── Calculate lifetime account balances for Opening/Closing ──
+      // Fetch ALL POSTED non-cancelled journal entry lines (no date filter)
+      // to compute lifetime debit/credit totals per account, then derive:
+      //   openingBalance = lifetimeBalance - periodMovement
+      //   closingBalance = lifetimeBalance
+      // (lifetimeBalance = totalDebit - totalCredit across all POSTED entries)
+      const allLinesRaw = await db.journalEntryLine.findMany({
+        where: {
+          journalEntry: {
+            ...filter,
+            status: 'POSTED',
+            cancelled: false,
+          },
+        },
+        select: {
+          debit: true,
+          credit: true,
+          account: { select: { number: true } },
+          journalEntry: { select: { date: true } },
+        },
+      });
+
+      interface AccountBalance {
+        totalDebit: number;
+        totalCredit: number;
+        periodDebit: number;
+        periodCredit: number;
+      }
+      const balanceMap = new Map<string, AccountBalance>();
+
+      for (const line of allLinesRaw) {
+        const accNum = line.account?.number;
+        if (!accNum) continue;
+        const debit = Number(line.debit) || 0;
+        const credit = Number(line.credit) || 0;
+        let bal = balanceMap.get(accNum);
+        if (!bal) {
+          bal = { totalDebit: 0, totalCredit: 0, periodDebit: 0, periodCredit: 0 };
+          balanceMap.set(accNum, bal);
+        }
+        bal.totalDebit += debit;
+        bal.totalCredit += credit;
+        const lineDate = new Date(line.journalEntry.date);
+        if (lineDate >= periodStart && lineDate <= periodEnd) {
+          bal.periodDebit += debit;
+          bal.periodCredit += credit;
+        }
+      }
+
       // XSD: Account requires a choice of OpeningDebitBalance OR
       // OpeningCreditBalance (simple SAFmonetaryType — direct text, not AmountStructure)
       // AND a choice of ClosingDebitBalance OR ClosingCreditBalance.
-      // We emit 0.00 for both since AlphaFlow doesn't track opening/closing balances yet.
+      // Opening = balance before period start; Closing = balance at period end.
+      // Positive balances emit Debit; negative emit Credit (absolute value).
       accounts.forEach((acc) => {
+        const bal = balanceMap.get(acc.id);
+        const totalDebit = bal?.totalDebit || 0;
+        const totalCredit = bal?.totalCredit || 0;
+        const periodDebit = bal?.periodDebit || 0;
+        const periodCredit = bal?.periodCredit || 0;
+        const openingBalance = totalDebit - totalCredit - periodDebit + periodCredit;
+        const closingBalance = totalDebit - totalCredit;
+
         const accountNode = generalLedgerAccounts.ele('Account');
         accountNode.ele('AccountID').txt(acc.id);
         accountNode.ele('AccountDescription').txt(acc.name);
         accountNode.ele('AccountType').txt(acc.type);
-        accountNode.ele('OpeningDebitBalance').txt('0.00');
-        accountNode.ele('ClosingDebitBalance').txt('0.00');
+        if (openingBalance >= 0) {
+          accountNode.ele('OpeningDebitBalance').txt(formatNumber(r(openingBalance)));
+        } else {
+          accountNode.ele('OpeningCreditBalance').txt(formatNumber(r(Math.abs(openingBalance))));
+        }
+        if (closingBalance >= 0) {
+          accountNode.ele('ClosingDebitBalance').txt(formatNumber(r(closingBalance)));
+        } else {
+          accountNode.ele('ClosingCreditBalance').txt(formatNumber(r(Math.abs(closingBalance))));
+        }
       });
 
       // ── 2b. Customers (O, MIFU) — BEFORE TaxTable per XSD order ──
@@ -534,11 +617,18 @@ export const GET = withGuard(
             lineTaxInfo.ele('TaxCode').txt(line.vatCode);
             // TaxAmount is mandatory — for a sales line, the tax amount is the
             // corresponding OUTPUT_VAT credit on the same entry (if any).
+            // For sales lines: VAT is on the OUTPUT_VAT account (credit).
+            // For purchase lines: VAT is on the INPUT_VAT account (debit).
             const vatLine = entry.lines.find(
-              (l) => l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0,
+              (l) =>
+                (l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0) ||
+                (l.account?.group === 'INPUT_VAT' && Number(l.debit) > 0),
             );
+            const vatAmount = vatLine
+              ? Number(vatLine.credit) || Number(vatLine.debit) || 0
+              : 0;
             const lineTaxAmount = lineTaxInfo.ele('TaxAmount');
-            emitAmount(lineTaxAmount, Number(vatLine?.credit) || 0);
+            emitAmount(lineTaxAmount, vatAmount);
           }
         });
       });

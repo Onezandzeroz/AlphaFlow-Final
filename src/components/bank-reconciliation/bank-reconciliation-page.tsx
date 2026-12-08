@@ -783,7 +783,7 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
       }
       const s = data.summary || {};
       const parts: string[] = [];
-      if (s.autoMatched) parts.push(language === 'da' ? `${s.autoMatched} auto-matchet` : `${s.autoMatched} auto-matched`);
+      if (s.autoMatched) parts.push(language === 'da' ? `${s.autoMatched} auto-afstemt` : `${s.autoMatched} auto-reconciled`);
       if (s.suggested) parts.push(language === 'da' ? `${s.suggested} forslag` : `${s.suggested} suggestions`);
       const remaining = s.remaining ?? 0;
       if (parts.length === 0) {
@@ -1033,7 +1033,7 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-                    {language === 'da' ? 'Matchet' : 'Matched'}
+                    {language === 'da' ? 'Afstemt' : 'Reconciled'}
                   </p>
                   <p className="text-lg sm:text-2xl font-bold text-green-600 dark:text-green-400 mt-0.5 sm:mt-1">
                     {stats.matchedCount}
@@ -1150,7 +1150,7 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
                     {language === 'da' ? 'Uafstemte' : 'Unmatched'}
                   </SelectItem>
                   <SelectItem value="MATCHED">
-                    {language === 'da' ? 'Matchede' : 'Matched'}
+                    {language === 'da' ? 'Afstemte' : 'Reconciled'}
                   </SelectItem>
                 </SelectContent>
             </Select>
@@ -1378,7 +1378,7 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
                                       <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1 text-[10px]">
                                         <CheckCircle2 className="h-3 w-3" />
                                         <span className="hidden sm:inline">
-                                          {language === 'da' ? 'Matchet' : 'Matched'}
+                                          {language === 'da' ? 'Afstemt' : 'Reconciled'}
                                         </span>
                                       </Badge>
                                     ) : line.reconciliationStatus === 'AI_SUGGESTED' ? (
