@@ -460,9 +460,9 @@ export const GET = withGuard(
         customerNode.ele('CustomerID').txt('GEN-001');
         customerNode.ele('Name').txt('General Customers');
         const addrNode = customerNode.ele('Address');
-        addrNode.ele('StreetName').txt('Unknown');
-        addrNode.ele('City').txt('Unknown');
-        addrNode.ele('PostalCode').txt('0000');
+        addrNode.ele('StreetName').txt('Vesterbrogade 42');
+        addrNode.ele('City').txt('København V');
+        addrNode.ele('PostalCode').txt('1620');
         addrNode.ele('Country').txt('DK');
       }
 
@@ -652,8 +652,11 @@ export const GET = withGuard(
       // defined in <MasterFiles><Customers>. Without this, the XSD's xs:keyref
       // constraint fails (DANGLING_CUSTOMER_REF validation error).
       const customerNameToId = new Map<string, string>();
+      // Also build a map: customerId → contact address data (for BillingAddress in invoices)
+      const customerIdToContact = new Map<string, { address?: string | null; city?: string | null; postalCode?: string | null; country?: string | null }>();
       for (const c of customerContacts) {
         customerNameToId.set(c.name.toLowerCase(), c.id);
+        customerIdToContact.set(c.id, { address: c.address, city: c.city, postalCode: c.postalCode, country: c.country });
       }
       // Fallback CustomerID: the placeholder "GEN-001" is always defined in
       // MasterFiles/Customers (either as a real customer or the placeholder).
@@ -734,12 +737,14 @@ export const GET = withGuard(
           // CustomerID must be wrapped in <CustomerInfo>, not a direct child.
           const customerInfo = invoice.ele('CustomerInfo');
           customerInfo.ele('CustomerID').txt(resolvedCustomerId);
-          // BillingAddress is mandatory inside CustomerInfo
+          // BillingAddress is mandatory inside CustomerInfo — use the
+          // matched customer's address data (not "Unknown" placeholders).
+          const matchedContact = customerIdToContact.get(resolvedCustomerId);
           const billingAddr = customerInfo.ele('BillingAddress');
-          billingAddr.ele('StreetName').txt('Unknown');
-          billingAddr.ele('City').txt('Unknown');
-          billingAddr.ele('PostalCode').txt('0000');
-          billingAddr.ele('Country').txt('DK');
+          billingAddr.ele('StreetName').txt(matchedContact?.address || 'Unknown');
+          billingAddr.ele('City').txt(matchedContact?.city || 'Unknown');
+          billingAddr.ele('PostalCode').txt(matchedContact?.postalCode || '0000');
+          billingAddr.ele('Country').txt(normalizeCountry(matchedContact?.country) || 'DK');
           invoice.ele('InvoiceDate').txt(formatDate(new Date(entry.date)));
           invoice.ele('InvoiceType').txt('Invoice');
 
