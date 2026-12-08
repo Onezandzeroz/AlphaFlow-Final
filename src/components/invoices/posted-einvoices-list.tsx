@@ -318,7 +318,7 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
     { value: 'all', label: isDa ? 'Alle' : 'All', count: counts.all },
     { value: 'posted', label: isDa ? 'Bogført' : 'Posted', count: counts.posted },
     { value: 'settled', label: isDa ? 'Betalt' : 'Paid', count: counts.settled },
-    { value: 'unpaid', label: isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched', count: counts.unpaid },
+    { value: 'unpaid', label: isDa ? 'Ubetalt' : 'Unpaid', count: counts.unpaid },
   ];
 
   return (
@@ -335,14 +335,14 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
         />
         <StatsCard
           icon={AlertTriangle}
-          label={isDa ? 'Ubetalt / Uafstemt' : 'Unpaid/Unmatched'}
+          label={isDa ? 'Ubetalt' : 'Unpaid'}
           value={stats.unpaid}
           variant="amber"
           formatAsCurrency
         />
         <StatsCard
           icon={CheckCircle2}
-          label={isDa ? 'Betalt / afstemt' : 'Paid / settled'}
+          label={isDa ? 'Betalt' : 'Paid'}
           value={stats.settled}
           variant="green"
           formatAsCurrency
@@ -503,13 +503,24 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                             <CheckCircle className="h-3 w-3" />
                             {isDa ? 'Bogført' : 'Posted'}
                           </Badge>
+                          {/* Payment status badge */}
                           {ri.status === 'SETTLED' ? (
-                            <Badge className="bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/10 dark:text-[#2dd4bf] text-[10px] gap-1" title={ri.settledAt ? new Date(ri.settledAt).toLocaleDateString() : undefined}>
+                            <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20" title={ri.settledAt ? new Date(ri.settledAt).toLocaleDateString() : undefined}>
                               {isDa ? 'Betalt' : 'Paid'}
                             </Badge>
                           ) : (
                             <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                              {isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
+                              {isDa ? 'Ubetalt' : 'Unpaid'}
+                            </Badge>
+                          )}
+                          {/* Reconciliation status badge */}
+                          {ri.status === 'SETTLED' ? (
+                            <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
+                              {isDa ? 'Afstemt' : 'Matched'}
+                            </Badge>
+                          ) : (
+                            <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                              {isDa ? 'Uafstemt' : 'Unmatched'}
                             </Badge>
                           )}
                         </div>
@@ -638,13 +649,24 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                         <Badge className="bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300 text-[10px] gap-1 border-green-200 dark:border-green-500/20">
                           {isDa ? 'Bogført' : 'Posted'}
                         </Badge>
+                        {/* Payment status badge */}
                         {ri.status === 'SETTLED' ? (
-                          <Badge className="bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/10 dark:text-[#2dd4bf] text-[10px] gap-1">
+                          <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
                             {isDa ? 'Betalt' : 'Paid'}
                           </Badge>
                         ) : (
                           <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
-                            {isDa ? 'Ubetalt/Uafstemt' : 'Unpaid/Unmatched'}
+                            {isDa ? 'Ubetalt' : 'Unpaid'}
+                          </Badge>
+                        )}
+                        {/* Reconciliation status badge */}
+                        {ri.status === 'SETTLED' ? (
+                          <Badge className="bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 text-[10px] gap-1 border-green-500/20">
+                            {isDa ? 'Afstemt' : 'Matched'}
+                          </Badge>
+                        ) : (
+                          <Badge className="bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] gap-1 border-amber-500/20">
+                            {isDa ? 'Uafstemt' : 'Unmatched'}
                           </Badge>
                         )}
                       </div>

@@ -1236,17 +1236,45 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           {getStatusLabel(entry.status, isDanish)}
                         </Badge>
 
-                        {/* Payment Status Badge — Udlignet / Betalt / Ubetalt / Uafstemt */}
-                        {(() => {
+                        {/* Reconciliation Status Badge — Afstemt / Uafstemt
+                            (based on actual bank statement matching via bankMatches).
+                            Reconciliation is independent of payment status. */}
+                        {entry.status === 'POSTED' && !isEntryCancelled && (() => {
                           const isReconciled = entry.lines.some(
                             (line) => line.bankMatches && line.bankMatches.length > 0
                           );
+                          return (
+                            <Badge
+                              variant="outline"
+                              className={isReconciled
+                                ? "text-[10px] sm:text-xs font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1"
+                                : "text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1"
+                              }
+                              title={isReconciled
+                                ? (isDanish ? 'Afstemt med bank' : 'Matched to bank')
+                                : (isDanish ? 'Ikke afstemt med bank' : 'Not matched to bank')
+                              }
+                            >
+                              {isReconciled
+                                ? (isDanish ? 'Afstemt' : 'Matched')
+                                : (isDanish ? 'Uafstemt' : 'Unmatched')
+                              }
+                            </Badge>
+                          );
+                        })()}
+
+                        {/* Payment Status Badge — Udlignet / Betalt / Ubetalt
+                            Payment status is separate from reconciliation.
+                            - Credit note settlement counts as a special "paid" (Udlignet)
+                            - For posted entries: if reconciled (bank matched), payment happened
+                            - If not reconciled: we cannot confirm payment without bank match */}
+                        {entry.status === 'POSTED' && !isEntryCancelled && (() => {
                           // Credit note settlement: hvis fakturaen er fuldt dækket af
                           // kreditnotaer (eller denne kreditnota fuldt dækker dens
                           // oprindelige faktura), vises "Udlignet" badge — det er en
                           // særlig form for "Betalt" hvor tilgodehavende er neutraliseret
                           // af en kreditnota i stedet for en bankbetaling.
-                          if (entry.isSettledByCreditNote && entry.status === 'POSTED' && !isEntryCancelled) {
+                          if (entry.isSettledByCreditNote) {
                             return (
                               <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1" title={isDanish ? 'Udlignet af kreditnota' : 'Settled by credit note'}>
                                 <CheckCircle2 className="h-3 w-3" />
@@ -1254,25 +1282,20 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                               </Badge>
                             );
                           }
-                          if (entry.status === 'POSTED' && !isEntryCancelled) {
-                            return isReconciled ? (
-                              <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-[#0d9488]/10 text-[#0d9488] dark:bg-[#2dd4bf]/10 dark:text-[#2dd4bf] border-[#0d9488]/20 gap-1">
-                                {isDanish ? 'Betalt' : 'Paid'}
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1">
-                                {isDanish ? 'Ubetalt' : 'Unpaid'}
-                              </Badge>
-                            );
-                          }
-                          if (entry.status === 'DRAFT') {
-                            return (
-                              <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1">
-                                {isDanish ? 'Uafstemt' : 'Unmatched'}
-                              </Badge>
-                            );
-                          }
-                          return null;
+                          // For posted entries: if reconciled (bank matched), payment happened
+                          // If not reconciled: show "Ubetalt" (we can't confirm payment without bank match)
+                          const isReconciled = entry.lines.some(
+                            (line) => line.bankMatches && line.bankMatches.length > 0
+                          );
+                          return isReconciled ? (
+                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-green-500/10 text-green-600 dark:bg-green-500/20 dark:text-green-400 border-green-500/20 gap-1">
+                              {isDanish ? 'Betalt' : 'Paid'}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20 gap-1">
+                              {isDanish ? 'Ubetalt' : 'Unpaid'}
+                            </Badge>
+                          );
                         })()}
 
                         {/* Balance Indicator + Foreign Currency Info */}
