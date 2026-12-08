@@ -966,6 +966,11 @@ export function mapVatRegisterToSkatFields(vatRegister: {
   netVATPayable: number;
   outputVAT?: Array<{ code: string; netAmount: number }>;
   inputVAT?: Array<{ code: string; netAmount: number }>;
+  /** Base amounts (grundbeløb) for cross-border / 0%-rate codes, from
+   *  computeVATRegister's rubrikBases. These feed the momsangivelse's
+   *  dedicated base rubrikker — the per-code VAT amounts cannot (0% codes
+   *  have no VAT lines, and reverse-charge pairs carry tax, not base). */
+  rubrikBases?: Array<{ code: string; base: number }>;
 }): Record<string, number> {
   const fields: Record<string, number> = {};
 
@@ -979,39 +984,55 @@ export function mapVatRegisterToSkatFields(vatRegister: {
   // Field 1: Total tax due (positive = pay, negative = refund)
   fields['MomsAngivelseAfgiftTilsvarBeloeb'] = vatRegister.netVATPayable;
 
-  // ── EU trade fields (from the per-code breakdown) ──
-  const outputByCode = new Map(
-    (vatRegister.outputVAT || []).map((v) => [v.code, v.netAmount]),
-  );
-  const inputByCode = new Map(
-    (vatRegister.inputVAT || []).map((v) => [v.code, v.netAmount]),
+  // ── EU trade fields — from the rubrik BASE amounts (ex-VAT) ──
+  const baseByCode = new Map(
+    (vatRegister.rubrikBases || []).map((b) => [b.code, b.base]),
   );
 
-  // Helper: compute VAT amount from a net base using the code's rate
-  const vatFor = (code: string, map: Map<string, number>): number => {
-    const net = map.get(code) || 0;
-    const rate = VAT_RATE_MAP[code as keyof typeof VAT_RATE_MAP];
-    return rate ? net * (rate / 100) : 0;
-  };
-
-  // Field 4: Box B — EU goods sales without VAT (SEU = 0% EU sale, reverse charge to buyer)
-  const seuNet = outputByCode.get('SEU') || 0;
-  if (seuNet !== 0) {
-    fields['MomsAngivelseEUSalgBeloebVarerBeloeb'] = Math.max(0, seuNet);
+  // Field 4: Box B — EU goods sales without VAT (SEU base)
+  const seuBase = baseByCode.get('SEU') || 0;
+  if (seuBase !== 0) {
+    fields['MomsAngivelseEUSalgBeloebVarerBeloeb'] = Math.max(0, seuBase);
   }
 
-  // Field 3: Box A — EU goods acquisitions, ex-VAT (KEU net base)
-  const keuNet = inputByCode.get('KEU') || 0;
-  if (keuNet !== 0) {
-    fields['MomsAngivelseEUKoebBeloeb'] = Math.max(0, keuNet);
+  // Field 17: Box B — certain EU service sales ex-VAT (S23 base — B2B
+  // reverse-charge service sales into the EU)
+  const s23Base = baseByCode.get('S23') || 0;
+  if (s23Base !== 0) {
+    fields['MomsAngivelseEUSalgYdelseBeloeb'] = Math.max(0, s23Base);
   }
 
-  // Field 11: VAT on goods purchased abroad (KEU reverse charge = self-charged VAT)
-  // This is the VAT portion of the EU reverse-charge acquisition. It's also in
-  // field 9 as deductible input VAT — the two cancel in field 1.
-  const keuVat = vatFor('KEU', inputByCode);
-  if (keuVat !== 0) {
-    fields['MomsAngivelseMomsEUKoebBeloeb'] = Math.max(0, keuVat);
+  // Field 7: Box C — zero-rated supplies (S41 export base)
+  const s41Base = baseByCode.get('S41') || 0;
+  if (s41Base !== 0) {
+    fields['MomsAngivelseEksportOmsaetningBeloeb'] = Math.max(0, s41Base);
+  }
+
+  // Field 3: Box A — EU goods acquisitions, ex-VAT (KEU base)
+  const keuBase = baseByCode.get('KEU') || 0;
+  if (keuBase !== 0) {
+    fields['MomsAngivelseEUKoebBeloeb'] = Math.max(0, keuBase);
+  }
+
+  // Field 11: VAT on goods purchased abroad (KEU self-assessed = base × rate).
+  // Also in field 9 as deductible input VAT — the two cancel in field 1.
+  const keuRate = VAT_RATE_MAP['KEU'] || 25;
+  const keuSelfVat = Math.round(keuBase * (keuRate / 100) * 100) / 100;
+  if (keuSelfVat !== 0) {
+    fields['MomsAngivelseMomsEUKoebBeloeb'] = Math.max(0, keuSelfVat);
+  }
+
+  // Field 16: Box A — EU service purchases, ex-VAT (K26 base)
+  const k26Base = baseByCode.get('K26') || 0;
+  if (k26Base !== 0) {
+    fields['MomsAngivelseEUKoebYdelseBeloeb'] = Math.max(0, k26Base);
+  }
+
+  // Field 12: VAT on services purchased abroad (K26 self-assessed = base × rate)
+  const k26Rate = VAT_RATE_MAP['K26'] || 25;
+  const k26SelfVat = Math.round(k26Base * (k26Rate / 100) * 100) / 100;
+  if (k26SelfVat !== 0) {
+    fields['MomsAngivelseMomsEUYdelserBeloeb'] = Math.max(0, k26SelfVat);
   }
 
   return fields;

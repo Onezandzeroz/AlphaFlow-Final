@@ -158,6 +158,14 @@ export const GET = withGuard(
 
       for (const entry of journalEntries) {
         for (const line of entry.lines) {
+          // ONLY lines on the dedicated VAT accounts (OUTPUT_VAT / INPUT_VAT
+          // groups) count toward the VAT totals. Expense AND revenue lines
+          // also carry a vatCode (stamped by the purchase + invoice posting
+          // flows for traceability/display), and counting them here would
+          // inflate the totals by their NET amounts. This mirrors
+          // computeVATRegister(), which applies the same account-group filter.
+          const accountGroup = line.account?.group;
+          if (accountGroup !== 'OUTPUT_VAT' && accountGroup !== 'INPUT_VAT') continue;
           const code = line.vatCode || 'NONE';
           const existing = vatCodeMap.get(code) || { debitTotal: 0, creditTotal: 0 };
           existing.debitTotal += Number(line.debit) || 0;
@@ -615,21 +623,26 @@ export const GET = withGuard(
             const lineTaxInfo = lineNode.ele('TaxInformation');
             lineTaxInfo.ele('TaxType').txt('VAT');
             lineTaxInfo.ele('TaxCode').txt(line.vatCode);
-            // TaxAmount is mandatory — find the VAT line on this entry that
-            // MATCHES this line's vatCode (not just any VAT line).
-            // For sales: VAT is on OUTPUT_VAT account (credit) with matching vatCode.
-            // For purchases: VAT is on INPUT_VAT account (debit) with matching vatCode.
-            const vatLine = entry.lines.find(
-              (l) =>
-                l.vatCode === line.vatCode &&
-                ((l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0) ||
-                 (l.account?.group === 'INPUT_VAT' && Number(l.debit) > 0)),
-            );
-            const vatAmount = vatLine
-              ? Number(vatLine.credit) || Number(vatLine.debit) || 0
-              : 0;
+            // TaxAmount = the line's OWN VAT contribution:
+            //   • Lines ON a VAT account (OUTPUT_VAT/INPUT_VAT): the line IS
+            //     the tax — its own amount is the tax amount.
+            //   • Revenue/expense lines: base × the code's rate — exact per
+            //     line, correct for mixed-rate entries, and legitimately
+            //     0.00 for 0% codes (SEU/S23/S41/…) where the TaxCode itself
+            //     documents the treatment (EU sale / reverse charge).
+            // (The previous implementation copied the FIRST matching VAT
+            // line's amount onto every line with that code — wrong whenever
+            // several lines shared a code.)
+            const isVatAccountLine =
+              line.account?.group === 'OUTPUT_VAT' ||
+              line.account?.group === 'INPUT_VAT';
+            const lineRate = VAT_RATE_MAP[line.vatCode] ?? 0;
+            const lineBase = Math.abs(Number(line.debit) || Number(line.credit) || 0);
+            const computedTaxAmount = isVatAccountLine
+              ? lineBase
+              : Math.round(lineBase * lineRate) / 100;
             const lineTaxAmount = lineTaxInfo.ele('TaxAmount');
-            emitAmount(lineTaxAmount, vatAmount);
+            emitAmount(lineTaxAmount, computedTaxAmount);
           }
         });
       });
@@ -790,12 +803,17 @@ export const GET = withGuard(
               const invTax = invLine.ele('TaxInformation');
               invTax.ele('TaxType').txt('VAT');
               invTax.ele('TaxCode').txt(vatCode);
-
-              const vatLine = entry.lines.find(
-                (l) => l.account?.group === 'OUTPUT_VAT' && Number(l.credit) > 0,
-              );
+              // The line's own VAT contribution = base × the code's rate.
+              // Exact per line (correct for mixed-rate invoices) and
+              // legitimately 0.00 for 0% codes (EU sale / reverse charge) —
+              // the TaxCode itself documents the treatment. (Previously the
+              // FIRST output-VAT line's amount was copied onto every coded
+              // line — wrong for mixed invoices and for 0% codes.)
+              const invLineRate = VAT_RATE_MAP[vatCode] ?? 0;
+              const invLineBase =
+                Number(line.credit) || Number(line.debit) || 0;
               const taxAmount = invTax.ele('TaxAmount');
-              emitAmount(taxAmount, Number(vatLine?.credit) || 0);
+              emitAmount(taxAmount, Math.round(invLineBase * invLineRate) / 100);
             }
           });
 

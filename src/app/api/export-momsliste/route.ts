@@ -76,22 +76,49 @@ export const GET = withGuard(
         ...vatResult.inputVAT.map(v => ({ ...v, direction: 'Indgående' as const })),
       ].filter(v => v.netAmount !== 0 || v.debitTotal !== 0 || v.creditTotal !== 0);
 
-      const enrichedEntries = allEntries.map(v => {
-        const saftCode = getSaftVatCode(v.code);
-        return {
-          alphaFlowCode: v.code,
-          standardCode: saftCode?.standardCode || '',
-          description: saftCode?.heading || v.code,
-          rate: v.rate,
-          group: saftCode?.group || '',
-          deductible: saftCode?.deductible || '',
-          direction: v.direction,
-          baseAmount: Math.abs(v.netAmount),
-          vatAmount: Math.abs(v.netAmount) * v.rate / 100,
-          debitTotal: v.debitTotal,
-          creditTotal: v.creditTotal,
-        };
-      });
+      // ── Rubrik base rows (cross-border / 0%-rate codes) ──────────────
+      // Base amounts (grundbeløb) the momsangivelse reports in dedicated
+      // rubrikker (B/C/D + G/H/I) even though the VAT amount is 0 (EU sale)
+      // or self-assessed (EU purchase). Aggregated from coded revenue/expense
+      // lines by computeVATRegister — the VAT accounts carry no base.
+      const rubrikRows: MomslisteEntry[] = (vatResult.rubrikBases || [])
+        .filter(b => b.base !== 0)
+        .map(b => {
+          const saftCode = getSaftVatCode(b.code);
+          return {
+            alphaFlowCode: b.code,
+            standardCode: saftCode?.standardCode || '',
+            description: saftCode?.heading || b.code,
+            rate: b.rate,
+            group: saftCode?.group || '',
+            deductible: saftCode?.deductible || '',
+            direction: (b.code.startsWith('S') ? 'Udgående' : 'Indgående') as 'Udgående' | 'Indgående',
+            baseAmount: Math.abs(b.base),
+            vatAmount: 0,
+            debitTotal: 0,
+            creditTotal: 0,
+          };
+        });
+
+      const enrichedEntries = [
+        ...allEntries.map(v => {
+          const saftCode = getSaftVatCode(v.code);
+          return {
+            alphaFlowCode: v.code,
+            standardCode: saftCode?.standardCode || '',
+            description: saftCode?.heading || v.code,
+            rate: v.rate,
+            group: saftCode?.group || '',
+            deductible: saftCode?.deductible || '',
+            direction: v.direction,
+            baseAmount: Math.abs(v.netAmount),
+            vatAmount: Math.abs(v.netAmount) * v.rate / 100,
+            debitTotal: v.debitTotal,
+            creditTotal: v.creditTotal,
+          };
+        }),
+        ...rubrikRows,
+      ];
 
       if (format === 'xml') {
         const xml = generateMomslisteXml(

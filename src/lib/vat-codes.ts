@@ -70,6 +70,51 @@ export const REVERSE_CHARGE_CODES = new Set(['KEU', 'KUF', 'K26', 'K46', 'S23', 
 /** Valid VAT percentages for Danish tax */
 export const VALID_VAT_PERCENTAGES = [0, 5, 12, 20, 25] as const;
 
+// ─── Momsangivelse rubrik mapping ────────────────────────────────────────
+//
+// Cross-border / reverse-charge codes must report their BASE (grundbeløb —
+// the ex-VAT turnover or purchase value) in dedicated rubrikker of the
+// Danish VAT return, even when the VAT amount is 0 (EU sale) or a
+// self-assessed pair (EU purchase). The bases are aggregated from the
+// CODED REVENUE/EXPENSE journal lines (computeVATRegister → rubrikBases),
+// NOT from the VAT accounts — 0% codes have no VAT-account lines at all.
+//
+// Rubrik letters follow the structure of the Danish momsangivelse:
+//   B: Varesalg uden moms til andre EU-lande
+//   C: Varesalg uden moms til lande uden for EU (eksport)
+//   D: Ydelsessalg uden moms til udlandet (inkl. EU B2B, omvendt betalingspligt)
+//   G: Varekøb fra andre EU-lande (erhvervelsesmoms)
+//   H: Varekøb fra lande uden for EU (importmoms)
+//   I: Ydelseskøb fra udlandet (omvendt betalingspligt)
+// OSS B2C sales (S62/S63) are NOT part of the Danish return — they are
+// reported through the One Stop Shop scheme in each destination country.
+export interface VATReturnRubrikInfo {
+  /** Rubrik label on the momsangivelse (e.g. 'B'). */
+  rubrik: string;
+  /** Danish rubrik description. */
+  da: string;
+  /** English rubrik description. */
+  en: string;
+  /** true = not part of the Danish return (OSS — reported via the One Stop Shop). */
+  ossOnly?: boolean;
+}
+
+export const VAT_RETURN_RUBRIK: Record<string, VATReturnRubrikInfo> = {
+  SEU: { rubrik: 'B', da: 'Varesalg uden moms til andre EU-lande', en: 'EU goods sales without VAT' },
+  S41: { rubrik: 'C', da: 'Varesalg uden moms til lande uden for EU (eksport)', en: 'Exports outside the EU without VAT' },
+  S23: { rubrik: 'D', da: 'Ydelsessalg uden moms til udlandet (EU B2B, omvendt betalingspligt)', en: 'Services abroad without VAT (EU B2B, reverse charge)' },
+  S42: { rubrik: 'D', da: 'Ydelsessalg uden moms til lande uden for EU', en: 'Services outside the EU without VAT' },
+  KEU: { rubrik: 'G', da: 'Varekøb fra andre EU-lande (erhvervelsesmoms)', en: 'EU goods acquisitions (acquisition VAT)' },
+  KUF: { rubrik: 'H', da: 'Varekøb fra lande uden for EU (importmoms)', en: 'Goods imports from outside the EU' },
+  K26: { rubrik: 'I', da: 'Ydelseskøb fra EU (omvendt betalingspligt)', en: 'Services purchased from the EU (reverse charge)' },
+  K46: { rubrik: 'I', da: 'Ydelseskøb fra lande uden for EU', en: 'Services purchased from outside the EU' },
+  S62: { rubrik: 'OSS', da: 'OSS B2C-varesalg DK→EU — indberettes via OSS-ordningen, ikke momsangivelsen', en: 'OSS B2C goods DK→EU — reported via the OSS scheme, not the VAT return', ossOnly: true },
+  S63: { rubrik: 'OSS', da: 'OSS B2C-varesalg fra andre EU-/tredjelande — indberettes via OSS-ordningen', en: 'OSS B2C goods from other EU/third countries — reported via the OSS scheme', ossOnly: true },
+};
+
+/** All codes carrying a reportable base in the VAT return. */
+export const BASE_REPORTING_CODES = Object.keys(VAT_RETURN_RUBRIK);
+
 /**
  * Kategorier til gruppering i dropdown — gør det overskueligt for brugeren.
  * Hver kode er placeret i én kategori.

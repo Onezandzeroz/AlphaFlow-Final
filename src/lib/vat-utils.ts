@@ -31,6 +31,8 @@ import {
   OUTPUT_VAT_CODES,
   INPUT_VAT_CODES,
   VALID_VAT_PERCENTAGES,
+  VAT_RETURN_RUBRIK,
+  BASE_REPORTING_CODES,
 } from '@/lib/vat-codes';
 export { VAT_RATE_MAP, OUTPUT_VAT_CODES, INPUT_VAT_CODES, VALID_VAT_PERCENTAGES };
 
@@ -44,6 +46,24 @@ export interface VATCodeSummary {
   netAmount: number;
 }
 
+/** Base amount (grundbeløb) for a cross-border / 0%-rate code that must be
+ *  reported in a dedicated rubrik of the VAT return. The base is the ex-VAT
+ *  turnover (sales) or purchase value (purchases) aggregated from the CODED
+ *  revenue/expense journal lines — NOT the VAT accounts, which carry no
+ *  amounts for 0% codes. */
+export interface VATRubrikBase {
+  /** AlphaFlow momskode (SEU/S23/KEU/…). */
+  code: string;
+  /** Rubrik label on the momsangivelse ('B'/'C'/'D'/'G'/'H'/'I', or 'OSS'). */
+  rubrik: string;
+  /** The code's VAT rate (0 for EU sales, 25 for reverse-charge purchases). */
+  rate: number;
+  /** Ex-VAT base amount (sales: credit−debit; purchases: debit−credit). */
+  base: number;
+  /** true = not part of the Danish return (OSS — reported via the OSS scheme). */
+  ossOnly?: boolean;
+}
+
 export interface VATRegisterResult {
   outputVAT: VATCodeSummary[];
   inputVAT: VATCodeSummary[];
@@ -54,6 +74,9 @@ export interface VATRegisterResult {
   totalRevenue: number;
   /** Net expenses from journal entry lines on EXPENSE accounts (5xxx/6xxx) */
   totalExpenses: number;
+  /** Base amounts (grundbeløb) for cross-border / 0%-rate codes, reported in
+   *  dedicated VAT-return rubrikker (B/C/D + G/H/I). See VATRubrikBase. */
+  rubrikBases: VATRubrikBase[];
 }
 
 // ─── Rounding helper ──────────────────────────────────────────────────────────
@@ -232,6 +255,55 @@ export async function computeVATRegister(
   totalRevenue = r2(totalRevenue);
   totalExpenses = r2(totalExpenses);
 
+  // ── Base amounts (grundbeløb) for dedicated VAT-return rubrikker ──────
+  //
+  // Cross-border / 0%-rate codes (SEU/S23/S41/S42, KEU/KUF/K26/K46, OSS)
+  // must report their BASE in rubrik B/C/D (sales) + G/H/I (purchases) even
+  // when the VAT amount is 0. The base lives on the CODED revenue/expense
+  // lines (vatCode stamped by the posting flows — sales since the accrual
+  // fix, purchases since inception), NOT on the VAT accounts.
+  //
+  // Sign convention follows the account's natural direction:
+  //   - sales codes:   base = credit − debit (revenue credited; credit
+  //                    notes + reversals debit)
+  //   - purchase codes: base = debit − credit (expenses debited)
+  //
+  // Entries created BEFORE the sales-flow fix have no code on revenue
+  // lines — their EU bases are not retro-derivable (sealed entries).
+  const baseMap = new Map<string, { debit: number; credit: number }>();
+  for (const entry of entries) {
+    for (const line of entry.lines) {
+      const code = line.vatCode;
+      if (!code || code === 'NONE') continue;
+      if (!BASE_REPORTING_CODES.includes(code)) continue;
+      // Only revenue/expense lines — VAT-account lines (self-assessed pairs)
+      // carry the tax, not the base.
+      const group = line.account?.group as string | undefined;
+      if (group === 'OUTPUT_VAT' || group === 'INPUT_VAT') continue;
+
+      const b = baseMap.get(code) || { debit: 0, credit: 0 };
+      b.debit += Number(line.debit) || 0;
+      b.credit += Number(line.credit) || 0;
+      baseMap.set(code, b);
+    }
+  }
+
+  const rubrikBases: VATRubrikBase[] = [];
+  for (const code of BASE_REPORTING_CODES) {
+    const b = baseMap.get(code);
+    if (!b || (b.debit === 0 && b.credit === 0)) continue;
+    const isOutputCode = (OUTPUT_VAT_CODES as readonly string[]).includes(code);
+    const base = r2(isOutputCode ? b.credit - b.debit : b.debit - b.credit);
+    const info = VAT_RETURN_RUBRIK[code];
+    rubrikBases.push({
+      code,
+      rubrik: info.rubrik,
+      rate: VAT_RATE_MAP[code] ?? 0,
+      base,
+      ossOnly: !!info.ossOnly,
+    });
+  }
+
   return {
     outputVAT,
     inputVAT,
@@ -240,6 +312,7 @@ export async function computeVATRegister(
     netVATPayable,
     totalRevenue,
     totalExpenses,
+    rubrikBases,
   };
 }
 

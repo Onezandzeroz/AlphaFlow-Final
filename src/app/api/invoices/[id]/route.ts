@@ -121,6 +121,7 @@ async function createAccrualJournalEntry(
     quantity: number;
     unitPrice: number;
     vatPercent: number;
+    vatCode?: string;
     accountId?: string;
   }>;
 
@@ -162,18 +163,29 @@ async function createAccrualJournalEntry(
     const vatAmount = (netAmount * Number(item.vatPercent)) / 100;
     const grossAmount = netAmount + vatAmount;
 
-    // Credit the revenue account specified on the line item (default to 4100 if missing)
-    // NOTE: Revenue lines must NOT have a vatCode — only the dedicated VAT account
-    // lines (4510/4520) carry vatCode. The vat-register filters by account.group
-    // (OUTPUT_VAT/INPUT_VAT), so tagging revenue lines would inflate VAT totals.
+    // Credit the revenue account specified on the line item (default to 4100 if missing).
+    //
+    // VAT CODE ON THE REVENUE LINE: the line item's canonical vatCode
+    // (S25/S12/S23/…) is stamped on the revenue line so the journal shows
+    // WHICH code was used to determine the VAT treatment — including 0%
+    // codes (EU sale / reverse charge), where no VAT-account line exists at
+    // all and the code would otherwise be invisible on the entry. This
+    // mirrors the purchase flow, which stamps codes on expense lines.
+    //
+    // SAFETY: every VAT aggregator (computeVATRegister, the SAF-T export
+    // summary, enrich*) filters by account.group (OUTPUT_VAT/INPUT_VAT), so
+    // coded revenue lines can never inflate VAT totals. Old invoices whose
+    // lineItems predate the vatCode field fall back to null (no badge).
     const revenueAccountId = item.accountId || defaultRevenueAccount?.id;
     if (revenueAccountId) {
+      const lineVatCode =
+        item.vatCode && item.vatCode !== 'NONE' ? item.vatCode : null;
       jeLines.push({
         accountId: revenueAccountId,
         debit: 0,
         credit: netAmount,
         description: item.description,
-        vatCode: null,
+        vatCode: lineVatCode,
       });
     } else {
       logger.warn(`[Invoice SENT] Line item "${item.description}" has no accountId and no default revenue account (4100). Revenue credit will be missing for ${existing.invoiceNumber}.`);

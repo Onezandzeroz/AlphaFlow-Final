@@ -140,6 +140,8 @@ export async function prepareVATSubmission(
       vatDataJson: {
         outputVAT: vatRegister.outputVAT,
         inputVAT: vatRegister.inputVAT,
+        // Base amounts for the VAT return's dedicated rubrikker (B/C/D + G/H/I)
+        rubrikBases: vatRegister.rubrikBases,
         totalOutputVAT: vatRegister.totalOutputVAT,
         totalInputVAT: vatRegister.totalInputVAT,
         netVATPayable: vatRegister.netVATPayable,
@@ -161,6 +163,8 @@ export async function prepareVATSubmission(
       vatDataJson: {
         outputVAT: vatRegister.outputVAT,
         inputVAT: vatRegister.inputVAT,
+        // Base amounts for the VAT return's dedicated rubrikker (B/C/D + G/H/I)
+        rubrikBases: vatRegister.rubrikBases,
         totalOutputVAT: vatRegister.totalOutputVAT,
         totalInputVAT: vatRegister.totalInputVAT,
         netVATPayable: vatRegister.netVATPayable,
@@ -273,6 +277,9 @@ export async function submitVATToSkat(
     netVATPayable: Number(submission.netVATPayable),
     outputVAT: (submission.vatDataJson as Record<string, unknown>)?.outputVAT as Array<{ code: string; netAmount: number }> | undefined,
     inputVAT: (submission.vatDataJson as Record<string, unknown>)?.inputVAT as Array<{ code: string; netAmount: number }> | undefined,
+    // Rubrik base amounts (grundbeløb) — feed the momsangivelse's dedicated
+    // base rubrikker (EU sales B/C/D, EU purchases G/H/I + self-assessed VAT)
+    rubrikBases: (submission.vatDataJson as Record<string, unknown>)?.rubrikBases as Array<{ code: string; base: number }> | undefined,
   });
 
   const formatDate = (d: Date) => d.toISOString().split('T')[0];

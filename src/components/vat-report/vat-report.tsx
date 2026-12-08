@@ -35,11 +35,13 @@ import {
   Calculator,
   ArrowUpCircle,
   ArrowDownCircle,
+  Globe,
   Loader2,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { da } from 'date-fns/locale';
 import { DK_DATE_SHORT } from '@/lib/date-utils';
+import { VAT_RETURN_RUBRIK } from '@/lib/vat-codes';
 
 interface Transaction {
   id: string;
@@ -82,6 +84,9 @@ interface VATRegisterData {
   netVATPayable: number;
   totalRevenue?: number;
   totalExpenses?: number;
+  /** Base amounts (grundbeløb) for cross-border / 0%-rate codes — rubrik
+   *  B/C/D + G/H/I of the momsangivelse. See computeVATRegister. */
+  rubrikBases?: Array<{ code: string; rubrik: string; rate: number; base: number; ossOnly?: boolean }>;
 }
 
 export function VATReport({ user }: VATReportProps) {
@@ -314,6 +319,24 @@ export function VATReport({ user }: VATReportProps) {
     rows.push(['', language === 'da' ? 'Indgående moms (køb)' : 'Input VAT (Purchases)', totals.inputVAT.toFixed(2), '', '', '']);
     rows.push(['', language === 'da' ? (totals.netPayable >= 0 ? 'At betale' : 'Til godtgørelse') : (totals.netPayable >= 0 ? 'To Pay' : 'To Refund'), Math.abs(totals.netPayable).toFixed(2), '', '', '']);
 
+    // Rubrik base amounts (cross-border / 0%-rate codes) — the bases the
+    // momsangivelse reports in rubrik B/C/D + G/H/I even though the VAT is 0.
+    if (vatRegisterData?.rubrikBases?.length) {
+      rows.push([]);
+      rows.push(['', language === 'da' ? 'GRUNDBELØB UDEN MOMS (MOMSANGIVELSEN)' : 'VAT-FREE BASES (VAT RETURN)', '', '', '', '']);
+      for (const rb of vatRegisterData.rubrikBases) {
+        const label = VAT_RETURN_RUBRIK[rb.code]?.[language === 'da' ? 'da' : 'en'] || rb.code;
+        rows.push([
+          '',
+          `${rb.ossOnly ? 'OSS' : (language === 'da' ? `Rubrik ${rb.rubrik}` : `Box ${rb.rubrik}`)} · ${rb.code}`,
+          `"${label}"`,
+          rb.base.toFixed(2),
+          '',
+          '',
+        ]);
+      }
+    }
+
     const bom = '\uFEFF';
     const csv = bom + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 
@@ -324,7 +347,7 @@ export function VATReport({ user }: VATReportProps) {
     a.download = language === 'da' ? `momsafregning-${selectedMonth}-${selectedYear}.csv` : `vat-report-${selectedMonth}-${selectedYear}.csv`;
     a.click();
     window.URL.revokeObjectURL(url);
-  }, [filteredTransactions, totals, selectedMonth, selectedYear, language]);
+  }, [filteredTransactions, totals, selectedMonth, selectedYear, language, vatRegisterData]);
 
   // ─── Shared tooltip style for charts ──────────────────────────
   const chartTooltipStyle = {
@@ -708,6 +731,60 @@ export function VATReport({ user }: VATReportProps) {
           )}
         </CardContent>
       </Card>
+
+      {/* ═══ Grundbeløb uden moms (rubrik B/C/D + G/H/I) ═══ */}
+      {vatRegisterData?.rubrikBases && vatRegisterData.rubrikBases.length > 0 && (
+        <Card className="stat-card card-hover-lift">
+          <CardHeader>
+            <CardTitle className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <Globe className="h-5 w-5 text-sky-600 dark:text-sky-400" />
+              {language === 'da' ? 'Grundbeløb uden moms — momsangivelsen' : 'VAT-free bases — VAT return'}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+              {language === 'da'
+                ? 'Grundbeløb der skal angives i momsangivelsens egne rubrikker (B/C/D + G/H/I), selvom momsen er 0 (EU-salg) eller selvafregnet (EU-køb). Beløbene er ekskl. moms.'
+                : 'Base amounts to report in the VAT return\u2019s dedicated boxes (B/C/D + G/H/I), even though the VAT is 0 (EU sales) or self-assessed (EU purchases). Amounts are ex-VAT.'}
+            </p>
+            <Table>
+              <TableHeader>
+                <TableRow className="border-b border-gray-200 dark:border-gray-700">
+                  <TableHead className="py-2">{language === 'da' ? 'Rubrik' : 'Box'}</TableHead>
+                  <TableHead className="py-2">{language === 'da' ? 'Momskode' : 'VAT code'}</TableHead>
+                  <TableHead className="py-2">{language === 'da' ? 'Beskrivelse' : 'Description'}</TableHead>
+                  <TableHead className="text-right py-2">{language === 'da' ? 'Grundbeløb' : 'Base amount'}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {vatRegisterData.rubrikBases.map((rb) => {
+                  const label = VAT_RETURN_RUBRIK[rb.code]?.[language === 'da' ? 'da' : 'en'] || rb.code;
+                  return (
+                    <TableRow key={`rb-${rb.code}`} className="border-b border-gray-100 dark:border-gray-800 table-row-teal-hover">
+                      <TableCell className="py-2">
+                        <Badge
+                          variant="outline"
+                          className={rb.ossOnly
+                            ? 'text-[10px] font-medium bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/30'
+                            : 'text-[10px] font-medium bg-sky-500/10 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400 border-sky-500/30'}
+                          title={rb.ossOnly ? (language === 'da' ? 'Indberettes via OSS-ordningen, ikke momsangivelsen' : 'Reported via the OSS scheme, not the VAT return') : undefined}
+                        >
+                          {rb.ossOnly ? 'OSS' : (language === 'da' ? `Rubrik ${rb.rubrik}` : `Box ${rb.rubrik}`)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="py-2 font-mono text-xs font-semibold text-gray-900 dark:text-white">{rb.code}</TableCell>
+                      <TableCell className="py-2 text-xs text-gray-600 dark:text-gray-400">{label}</TableCell>
+                      <TableCell className="text-right py-2 font-medium tabular-nums text-sm text-gray-900 dark:text-white">
+                        {tc(rb.base)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Info Box */}
       <Card className="info-box-primary">
