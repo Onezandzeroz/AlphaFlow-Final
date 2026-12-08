@@ -1760,8 +1760,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                         {indChildren.map((child) => (
                           <div key={`ind-${child.id}`}>
                             {/* Horizontal divider between parent and child —
-                                indented to the parent's date start */}
-                            <div className="ml-4 sm:ml-[52px] border-t border-gray-200 dark:border-gray-700" />
+                                indented to the parent's date start. Same
+                                hairline weight as the journal's other entry
+                                dividers (divide-gray-100). */}
+                            <div className="ml-4 sm:ml-[52px] border-t border-gray-100 dark:border-gray-700/50" />
                             {/* Child row — indented; on desktop its chevron
                                 starts exactly at the divider's left edge */}
                             <div className="ml-6 sm:ml-9">{renderEntry(child)}</div>
