@@ -2023,7 +2023,13 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                   <TableBody>
                     {lineItems.map((item, idx) => (
                       <TableRow key={idx} className="border-gray-100/50">
-                        <TableCell className="dark:text-gray-300">{item.description}</TableCell>
+                        {/* Description must WRAP (whitespace-normal overrides the
+                            shadcn TableCell default whitespace-nowrap). The preview
+                            document is a fixed 800px card — with nowrap cells the
+                            long description pushed the table past the card's right
+                            edge, clipping the entire Beløb column (its header fully
+                            invisible and "36.000,00 kr." showing only as "36.00"). */}
+                        <TableCell className="dark:text-gray-300 whitespace-normal break-words">{item.description}</TableCell>
                         <TableCell className="text-right dark:text-gray-300">{item.quantity}</TableCell>
                         <TableCell className="text-right dark:text-gray-300">{tc(item.unitPrice)}</TableCell>
                         <TableCell className="text-right dark:text-gray-300">{item.vatPercent}%</TableCell>
