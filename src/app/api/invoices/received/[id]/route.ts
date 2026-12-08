@@ -430,13 +430,16 @@ export const PUT = withGuard(
         // is booked separately). For invoices: debit expense (+ debit inputVat)
         // + credit payables. For credit notes: reversed.
         const journalLineInputs = [
-          // Expense line — Debit (net) for invoices, Credit (net) for credit notes
+          // Expense line — Debit (net) for invoices, Credit (net) for credit notes.
+          // Carries the derived K-code (badge on the journal line + the base for
+          // computeVATRegister's rubrikBases when the code is a cross-border one).
           {
             companyId,
             accountId: expenseAccount.id,
             debit: expenseDebit,
             credit: expenseCredit,
             description: expenseLineDesc,
+            ...(inputVatCode ? { vatCode: inputVatCode } : {}),
           },
           // INPUT_VAT line — Debit (VAT) for invoices, Credit (VAT) for credit
           // notes. Only present when bookInputVat is true (VAT > 0 and an

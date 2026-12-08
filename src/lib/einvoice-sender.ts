@@ -1882,6 +1882,7 @@ async function createInvoiceAccrualJournalEntry(
     quantity: number;
     unitPrice: number;
     vatPercent: number;
+    vatCode?: string;
     accountId?: string;
   }>;
 
@@ -1922,12 +1923,20 @@ async function createInvoiceAccrualJournalEntry(
 
     const revenueAccountId = item.accountId || defaultRevenueAccount?.id;
     if (revenueAccountId) {
+      // VAT CODE ON THE REVENUE LINE — mirrors createAccrualJournalEntry
+      // (PUT /api/invoices/[id]): the line item's canonical vatCode is
+      // stamped on the revenue line so the journal shows WHICH code was
+      // used (including 0% codes — S23/SEU/S82… — where no VAT-account line
+      // exists). VAT aggregators filter by account group, so coded revenue
+      // lines never inflate VAT totals.
+      const lineVatCode =
+        item.vatCode && item.vatCode !== 'NONE' ? item.vatCode : null;
       jeLines.push({
         accountId: revenueAccountId,
         debit: 0,
         credit: netAmount,
         description: item.description,
-        vatCode: null,
+        vatCode: lineVatCode,
       });
     }
 
