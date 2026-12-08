@@ -1589,15 +1589,19 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                             <ChevronRight className="h-4 w-4 text-gray-400" />
                           )}
                         </button>
-                        <span className="text-sm font-medium shrink-0 min-w-[90px] text-gray-400 dark:text-gray-500 line-through">
+                        {/* Dimmed like the journal's other cancelled rows —
+                            greyed text + red Annulleret badge + "netto 0"
+                            carry the state; line-through was removed as
+                            redundant visual noise. */}
+                        <span className="text-sm font-medium shrink-0 min-w-[90px] text-gray-400 dark:text-gray-500">
                           {formatDateStr(orig.date, language)}
                         </span>
                         {orig.reference && (
-                          <Badge variant="outline" className="text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 text-gray-400 dark:text-gray-500 line-through">
+                          <Badge variant="outline" className="text-xs font-mono bg-gray-50 dark:bg-white/5 shrink-0 text-gray-400 dark:text-gray-500">
                             {formatReferenceForDisplay(orig.reference, language)}
                           </Badge>
                         )}
-                        <span className="text-sm flex-1 truncate min-w-0 text-gray-400 dark:text-gray-500 line-through">
+                        <span className="text-sm flex-1 truncate min-w-0 text-gray-400 dark:text-gray-500">
                           {orig.description}
                         </span>
                         <Badge variant="outline" className="text-[10px] sm:text-xs font-medium shrink-0 bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 border-red-500/20 gap-1">

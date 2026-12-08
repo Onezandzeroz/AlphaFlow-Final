@@ -1584,6 +1584,20 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
       },
     })
     txIdMap.set(t.key, tx.id)
+
+    // ── cuid id8 collision guard ──────────────────────────────────
+    // Prisma cuids begin with 'c' + the base36 timestamp — two rows
+    // created in the SAME millisecond share their first 8 characters.
+    // The app pairs transactions ↔ journal entries via `TX-<id8>`
+    // references, so a collision corrupts everything downstream: the
+    // journal's cancellation pairing, the unified purchase list, and
+    // the purchase previews. (Observed on the VPS: the rent, telecom
+    // and office-supplies transactions for August were created within
+    // one millisecond and ALL got references starting `TX-cmxexk5w…`,
+    // so the modpostering paired with the HUSLEJE entry instead of the
+    // office purchase.) A 2ms pause guarantees the cuid timestamp
+    // advances, so every id8 is unique.
+    await new Promise((res) => setTimeout(res, 2))
   }
   console.log(`[seed-demo-company] Created ${txIdMap.size} transactions`)
 
