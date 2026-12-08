@@ -52,6 +52,8 @@ import {
   Wallet,
   AlertTriangle,
   CheckCircle2,
+  XCircle,
+  Info,
   Loader2,
   X,
 } from 'lucide-react';
@@ -285,6 +287,56 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
       toast.error(isDa ? 'Kunne ikke downloade filen' : 'Failed to download file');
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  // Manually mark a posted e-invoice as paid ("Marker som betalt") or
+  // unpaid ("Marker som ubetalt"). Mirrors the sales invoice mark-as-paid
+  // dialog, but as a one-click dropdown action since the user already
+  // knows the payment happened (e.g. cash, foreign transfer, or simply
+  // recording intent before the bank recon matches it).
+  //
+  // Manual purchases (source === 'manual') are SKIPPED — their settlement
+  // state is derived from bank reconciliation (bankReconciled in
+  // manualPurchaseToUnified). Trying to manually settle them would have no
+  // effect because the next /api/transactions fetch would re-derive
+  // POSTED/SETTLED from the bankMatches state. We surface an info toast
+  // instead so the user understands why nothing happened.
+  const handleMarkPaid = async (ri: ReceivedInvoice, settled: boolean = true) => {
+    const isManual = ri.source === 'manual';
+    if (isManual) {
+      toast.info(
+        isDa
+          ? 'Manuelle køb markeres via bankafstemning'
+          : 'Manual purchases are settled via bank reconciliation'
+      );
+      return;
+    }
+    try {
+      const res = await fetch(`/api/invoices/received/${ri.id}/settle`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settled }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || `Failed (${res.status})`);
+      }
+      toast.success(
+        settled
+          ? (isDa ? 'Markeret som betalt' : 'Marked as paid')
+          : (isDa ? 'Markeret som ubetalt' : 'Marked as unpaid')
+      );
+      // The parent (PosteringerPage) owns the fetch + filters via the
+      // received-invoices data-sync scope, which the settle route bumps.
+      // A full reload guarantees the unified list (e-invoices + manual
+      // purchases) re-merges cleanly without any local-state race.
+      window.location.reload();
+    } catch (error) {
+      console.error('Mark paid/unpaid failed:', error);
+      toast.error(
+        isDa ? 'Kunne ikke opdatere betalingsstatus' : 'Failed to update payment status'
+      );
     }
   };
 
@@ -580,6 +632,25 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                                 <Code2 className="h-4 w-4 mr-2" />
                                 {isDa ? 'Vis XML' : 'View XML'}
                               </DropdownMenuItem>
+                              {/* Mark as paid / unpaid — manual purchases are
+                                  settled via bank reconciliation, so we
+                                  surface an info item instead of an action. */}
+                              {isManual ? (
+                                <DropdownMenuItem disabled>
+                                  <Info className="h-4 w-4 mr-2 text-gray-400" />
+                                  {isDa ? 'Betaling via bankafstemning' : 'Payment via bank reconciliation'}
+                                </DropdownMenuItem>
+                              ) : ri.status === 'SETTLED' ? (
+                                <DropdownMenuItem onClick={() => handleMarkPaid(ri, false)}>
+                                  <XCircle className="h-4 w-4 mr-2 text-amber-600" />
+                                  {isDa ? 'Marker som ubetalt' : 'Mark as unpaid'}
+                                </DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuItem onClick={() => handleMarkPaid(ri, true)}>
+                                  <CheckCircle2 className="h-4 w-4 mr-2 text-green-600" />
+                                  {isDa ? 'Marker som betalt' : 'Mark as paid'}
+                                </DropdownMenuItem>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </div>
@@ -736,6 +807,25 @@ export function PostedEInvoicesList({ invoices }: PostedEInvoicesListProps) {
                             <Code2 className="h-4 w-4 mr-2" />
                             {isDa ? 'Vis XML' : 'View XML'}
                           </DropdownMenuItem>
+                          {/* Mark as paid / unpaid — manual purchases are
+                              settled via bank reconciliation, so we
+                              surface an info item instead of an action. */}
+                          {isManual ? (
+                            <DropdownMenuItem disabled>
+                              <Info className="h-4 w-4 mr-2 text-gray-400" />
+                              {isDa ? 'Betaling via bankafstemning' : 'Payment via bank reconciliation'}
+                            </DropdownMenuItem>
+                          ) : ri.status === 'SETTLED' ? (
+                            <DropdownMenuItem onClick={() => handleMarkPaid(ri, false)}>
+                              <XCircle className="h-4 w-4 mr-2 text-amber-600" />
+                              {isDa ? 'Marker som ubetalt' : 'Mark as unpaid'}
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onClick={() => handleMarkPaid(ri, true)}>
+                              <CheckCircle2 className="h-4 w-4 mr-2 text-green-600" />
+                              {isDa ? 'Marker som betalt' : 'Mark as paid'}
+                            </DropdownMenuItem>
+                          )}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
