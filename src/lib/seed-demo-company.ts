@@ -671,7 +671,7 @@ function buildJournalEntries(
     status: 'POSTED',
     lines: [
       { accountNumber: '1200', debit: CARRIED_RECEIVABLES, credit: 0, vatCode: 'NONE', description: 'Tilgodehavender overført' },
-      { accountNumber: '4100', debit: 0, credit: carriedNet, vatCode: 'NONE', description: 'Serviceydelser foregående periode' },
+      { accountNumber: '4100', debit: 0, credit: carriedNet, vatCode: 'S25', description: 'Serviceydelser foregående periode' },
       { accountNumber: '4510', debit: 0, credit: carriedVat, vatCode: 'S25', description: 'Udgående moms foregående periode' },
     ],
   })
@@ -714,6 +714,10 @@ function buildJournalEntries(
       const quarter = Math.ceil(m / 3)
 
       // ── Revenue JEs: reference = invoiceNumber (for enrichInvoicesWithVAT) ──
+      // NOTE: Revenue lines carry the canonical vatCode (S25) — mirrors the
+      // live createAccrualJournalEntry fix that stamps item.vatCode on revenue
+      // lines. This makes the SAF-T export emit TaxInformation on every
+      // invoice line (Erhvervsstyrelsen data quality).
       for (let i = 0; i < 2; i++) {
         if (!shouldHaveRevenueJE(year, m, i)) continue
 
@@ -732,7 +736,7 @@ function buildJournalEntries(
           cancelled: isCancelledInvoice,
           lines: [
             { accountNumber: '1200', debit: item.gross, credit: 0, vatCode: 'NONE', description: `Tilgodehavende fra ${customer.name}` },
-            { accountNumber: '4100', debit: 0, credit: item.net, vatCode: 'NONE', description: `Serviceydelse – ${item.serviceDesc}` },
+            { accountNumber: '4100', debit: 0, credit: item.net, vatCode: 'S25', description: `Serviceydelse – ${item.serviceDesc}` },
             { accountNumber: '4510', debit: 0, credit: item.vat, vatCode: 'S25', description: 'Udgående moms 25%' },
           ],
         })
@@ -750,7 +754,7 @@ function buildJournalEntries(
             status: 'POSTED',
             lines: [
               { accountNumber: '1200', debit: 0, credit: item.gross, vatCode: 'NONE', description: `Tilgodehavende returneret – ${customer.name}` },
-              { accountNumber: '4100', debit: item.net, credit: 0, vatCode: 'NONE', description: `Serviceydelse returneret – ${item.serviceDesc}` },
+              { accountNumber: '4100', debit: item.net, credit: 0, vatCode: 'S25', description: `Serviceydelse returneret – ${item.serviceDesc}` },
               { accountNumber: '4510', debit: item.vat, credit: 0, vatCode: 'S25', description: 'Udgående moms tilbageført' },
             ],
           })
@@ -1026,7 +1030,7 @@ function buildJournalEntries(
       reference: `AARSAFSLUT-OMS-${PREV_YEAR}`,
       status: 'POSTED',
       lines: [
-        { accountNumber: '4100', debit: prevYearRevenue, credit: 0, vatCode: 'NONE', description: 'Salg af tjenesteydelser lukkes' },
+        { accountNumber: '4100', debit: prevYearRevenue, credit: 0, vatCode: 'S25', description: 'Salg af tjenesteydelser lukkes' },
         { accountNumber: '3300', debit: 0, credit: prevYearRevenue, vatCode: 'NONE', description: 'Omsætning overført til årsresultat' },
       ],
     })
