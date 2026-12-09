@@ -1227,9 +1227,9 @@ export function ExportsPage({ user }: ExportsPageProps) {
       {/* Other Export Options */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* CSV Export — Regnskab Basis (Erhvervsstyrelsen compliant) */}
-        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow">
-          <CardContent className="p-4 sm:p-6">
-            <div className="flex items-start gap-4">
+        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow h-full">
+          <CardContent className="p-4 sm:p-6 flex flex-col h-full">
+            <div className="flex items-start gap-4 flex-1">
               <div className="h-12 w-12 rounded-xl stat-icon-emerald flex items-center justify-center shrink-0">
                 <FileSpreadsheet className="h-6 w-6 text-[#0d9488]" />
               </div>
@@ -1238,9 +1238,7 @@ export function ExportsPage({ user }: ExportsPageProps) {
                   {language === 'da' ? 'Regnskab Basis CSV' : 'Regnskab Basis CSV'}
                 </h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                  {language === 'da'
-                    ? 'Officiel Erhvervsstyrelsen-format (Standardkontoplan 2026, semikolon, heltal). Én række pr. konto for det valgte år.'
-                    : 'Official Erhvervsstyrelsen format (Standard Chart 2026, semicolon, integers). One row per account for the selected year.'}
+                  {language === 'da' ? 'Officielt accepteret format' : 'Officially accepted format'}
                 </p>
                 <div className="mt-3 text-sm text-gray-600 dark:text-gray-300">
                   {language === 'da' ? `År: ${periodYear}` : `Year: ${periodYear}`}
@@ -1263,9 +1261,9 @@ export function ExportsPage({ user }: ExportsPageProps) {
         </Card>
 
         {/* VAT Report */}
-        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow">
-          <CardContent className="p-4 sm:p-6">
-            <div className="flex items-start gap-4">
+        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow h-full">
+          <CardContent className="p-4 sm:p-6 flex flex-col h-full">
+            <div className="flex items-start gap-4 flex-1">
               <div className="h-12 w-12 rounded-xl stat-icon-blue flex items-center justify-center shrink-0">
                 <FileText className="h-6 w-6 text-[#2dd4bf]" />
               </div>
@@ -1297,9 +1295,9 @@ export function ExportsPage({ user }: ExportsPageProps) {
         </Card>
 
         {/* OIOUBL Export */}
-        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow">
-          <CardContent className="p-4 sm:p-6">
-            <div className="flex items-start gap-4">
+        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow h-full">
+          <CardContent className="p-4 sm:p-6 flex flex-col h-full">
+            <div className="flex items-start gap-4 flex-1">
               <div className="h-12 w-12 rounded-xl stat-icon-violet flex items-center justify-center shrink-0">
                 <Archive className="h-6 w-6 text-[#0d9488]" />
               </div>
