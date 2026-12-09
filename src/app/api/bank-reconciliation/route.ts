@@ -463,7 +463,67 @@ export const GET = withGuard(
         },
       });
 
-      return NextResponse.json({ bankStatements: statements });
+      // ── Unreconciled journal entries (always-on stat) ──────────────
+      //
+      // POSTED, non-cancelled entries that have BANK-account lines but none
+      // of their lines are matched to a bank statement line. Entries without
+      // bank lines (depreciation, accruals, cash-only entries…) are excluded —
+      // they can never be reconciled against a bank statement. The BANK group
+      // mirrors what the matching engine targets (group: 'BANK').
+      //
+      // Returned regardless of whether any bank connection or statement
+      // exists, so the page can always show the outstanding reconciliation
+      // work — the count + the net unexplained bank movement
+      // (Σ debit − Σ credit over the unreconciled bank lines).
+      const [unreconciledEntries, matchableEntryCount] = await Promise.all([
+        db.journalEntry.findMany({
+          where: {
+            ...tenantFilter(ctx),
+            status: 'POSTED',
+            cancelled: false,
+            AND: [
+              { lines: { some: { account: { group: 'BANK' } } } },
+              { lines: { none: { bankMatches: { some: {} } } } },
+            ],
+          },
+          // Only the bank lines are needed for the outstanding amount
+          include: {
+            lines: {
+              where: { account: { group: 'BANK' } },
+              select: { debit: true, credit: true },
+            },
+          },
+        }),
+        db.journalEntry.count({
+          where: {
+            ...tenantFilter(ctx),
+            status: 'POSTED',
+            cancelled: false,
+            lines: { some: { account: { group: 'BANK' } } },
+          },
+        }),
+      ]);
+
+      const unreconciledAmount = r(
+        unreconciledEntries.reduce(
+          (sum, e) =>
+            sum +
+            e.lines.reduce(
+              (s, l) => s + (Number(l.debit) || 0) - (Number(l.credit) || 0),
+              0
+            ),
+          0
+        )
+      );
+
+      return NextResponse.json({
+        bankStatements: statements,
+        unreconciledEntries: {
+          count: unreconciledEntries.length,
+          totalCount: matchableEntryCount,
+          amount: unreconciledAmount,
+        },
+      });
     } catch (error) {
       logger.error('List bank statements error:', error);
       return NextResponse.json(

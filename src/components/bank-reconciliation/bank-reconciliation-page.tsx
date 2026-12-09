@@ -130,6 +130,17 @@ interface CandidateJournalLine {
 
 interface BankReconciliationData {
   bankStatements: BankStatement[];
+  /** Always-on stat (returned even with no bank connection/statement):
+   *  POSTED, non-cancelled entries with BANK lines and zero bank matches. */
+  unreconciledEntries?: {
+    /** Entries awaiting reconciliation. */
+    count: number;
+    /** Total POSTED entries with BANK lines (the matchable pool). */
+    totalCount: number;
+    /** Net unexplained bank movement: Σ debit − Σ credit over the
+     *  unreconciled entries' bank lines (positive = net inflow). */
+    amount: number;
+  };
 }
 
 interface ImportParsedLine {
@@ -998,6 +1009,76 @@ export function BankReconciliationPage({ user }: BankReconciliationPageProps) {
           </div>
         }
       />
+
+      {/* ── Unreconciled journal entries — ALWAYS visible ── */}
+      {/* Shows how many posted journal entries in the tenant are still
+          awaiting a bank match, even before any bank connection or
+          statement exists. Scope: POSTED, non-cancelled entries with
+          BANK-account lines (the matchable pool) where NO line has a
+          bankMatch — mirrors the Afstemt/Uafstemt badges on the journal. */}
+      {data?.unreconciledEntries && (
+        <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5">
+          <CardContent className="p-4 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-6">
+              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                <div className="h-10 w-10 sm:h-12 sm:w-12 rounded-full bg-amber-500/10 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-5 w-5 sm:h-6 sm:w-6 text-amber-600 dark:text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">
+                    {language === 'da' ? 'Uafstemte posteringer i finansjournalen' : 'Unreconciled journal entries'}
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white mt-0.5 tabular-nums">
+                    {data.unreconciledEntries.count}
+                    <span className="text-sm sm:text-base font-medium text-gray-500 dark:text-gray-400 ml-1.5">
+                      {language === 'da'
+                        ? `af ${data.unreconciledEntries.totalCount} posteringer med banklinjer`
+                        : `of ${data.unreconciledEntries.totalCount} entries with bank lines`}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <div className="text-left sm:text-right shrink-0">
+                <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">
+                  {language === 'da' ? 'Ubekræftet bankbevægelse (netto)' : 'Unconfirmed bank movement (net)'}
+                </p>
+                <p className={`text-lg sm:text-xl font-bold tabular-nums mt-0.5 ${
+                  data.unreconciledEntries.amount === 0
+                    ? 'text-gray-500 dark:text-gray-400'
+                    : data.unreconciledEntries.amount > 0
+                      ? 'text-green-600 dark:text-green-400'
+                      : 'text-red-600 dark:text-red-400'
+                }`}>
+                  {tc(Math.abs(data.unreconciledEntries.amount))}
+                  <span className="text-xs font-medium text-gray-500 dark:text-gray-400 ml-1">
+                    {data.unreconciledEntries.amount > 0
+                      ? (language === 'da' ? 'netto ind' : 'net in')
+                      : data.unreconciledEntries.amount < 0
+                        ? (language === 'da' ? 'netto ud' : 'net out')
+                        : ''}
+                  </span>
+                </p>
+              </div>
+            </div>
+            {/* Contextual hint — guides the next action depending on
+                whether any statement exists yet. */}
+            <p className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700/50 text-xs sm:text-sm text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+              <Landmark className="h-3.5 w-3.5 shrink-0" />
+              {data.unreconciledEntries.count === 0
+                ? (language === 'da'
+                    ? 'Alle posteringer med banklinjer er afstemt.'
+                    : 'All entries with bank lines are reconciled.')
+                : (data.bankStatements.length === 0
+                    ? (language === 'da'
+                        ? 'Ingen kontoudtog endnu — upload et kontoudtog for at afstemme disse posteringer.'
+                        : 'No statements yet — upload a statement to reconcile these entries.')
+                    : (language === 'da'
+                        ? 'Kør AI-forslag eller match manuelt for at afstemme dem.'
+                        : 'Run AI suggestions or match manually to reconcile them.'))}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ── Summary Stats ── */}
       {data && data.bankStatements.length > 0 && (
