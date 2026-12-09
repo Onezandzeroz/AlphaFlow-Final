@@ -55,7 +55,8 @@ export const GET = withGuard(
       }
 
       // Parse + validate CVR
-      const cvrParam = new URL(request.url).searchParams.get('cvr') ?? '';
+      const url = new URL(request.url);
+      const cvrParam = url.searchParams.get('cvr') ?? '';
       const cvrDigits = cvrParam.toUpperCase().replace(/^DK/, '').replace(/\D/g, '');
       if (cvrDigits.length !== 8) {
         return NextResponse.json(
@@ -63,6 +64,18 @@ export const GET = withGuard(
           { status: 400 }
         );
       }
+
+      // Scope: 'company' (default) = verifying the TENANT'S OWN CVR from
+      // Virksomhedsoplysninger → persist cvrNumber + cvrVerifiedAt on the
+      // active Company row (required for NemHandel/Peppol/Sproom onboarding
+      // + cross-tenant CVR uniqueness gate).
+      // 'contact' = verifying a CUSTOMER/SUPPLIER'S CVR from the contact
+      // form → ONLY check the register + return info for auto-fill. The
+      // tenant's Company row is NEVER touched (a contact's CVR must never
+      // overwrite the tenant's own CVR — that was a real bug before this
+      // scope flag was added).
+      const scope = url.searchParams.get('scope') === 'contact' ? 'contact' : 'company';
+      const isTenantScope = scope === 'company';
 
       const result = await cvrClient.lookup(cvrDigits);
 
@@ -72,10 +85,8 @@ export const GET = withGuard(
         cvr: cvrDigits,
         exists: result.exists,
         simulated: result.simulated ?? false,
+        scope,
       });
-
-      // In simulation mode, surface a clear flag so the UI can show a badge
-      // without blocking the flow (useful for demo/dev environments).
 
       // ─── Cross-tenant CVR uniqueness gate ────────────────────────
       //
@@ -85,10 +96,11 @@ export const GET = withGuard(
       // is illegal and would cause Sproom "Peppol identifier already
       // exists" errors at best, and duplicate-delivery confusion at worst.
       //
-      // Before stamping cvrVerifiedAt, check that no OTHER company has
-      // already verified this CVR. The active company is allowed to
-      // re-verify its own CVR (idempotent).
-      if (result.exists && ctx.activeCompanyId) {
+      // The uniqueness gate + the cvrVerifiedAt stamp apply ONLY when the
+      // tenant is verifying THEIR OWN CVR (scope=company). A contact's CVR
+      // (scope=contact) is just a lookup — it must not trigger the gate or
+      // stamp the tenant's Company row.
+      if (result.exists && isTenantScope && ctx.activeCompanyId) {
         const claimant = await db.company.findFirst({
           where: {
             cvrNumber: cvrDigits,

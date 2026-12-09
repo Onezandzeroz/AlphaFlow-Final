@@ -148,6 +148,19 @@ interface CvrVerifyButtonProps {
   compact?: boolean;
   /** Optional: extra Tailwind classes for the button. */
   className?: string;
+  /**
+   * Who the CVR belongs to — controls whether the lookup stamps the
+   * tenant's own Company.cvrNumber + cvrVerifiedAt.
+   *   'company' (default for backward compat): verifying the TENANT'S OWN
+   *     CVR from Virksomhedsoplysninger → the lookup persists cvrNumber +
+   *     cvrVerifiedAt on the active Company row (required for NemHandel/
+   *     Peppol/Sproom onboarding + cross-tenant CVR uniqueness gate).
+   *   'contact': verifying a CUSTOMER/SUPPLIER'S CVR from the contact
+   *     form → the lookup ONLY checks the CVR register and returns info
+   *     for auto-fill. The tenant's Company row is NEVER touched (a
+   *     contact's CVR must never overwrite the tenant's own CVR).
+   */
+  scope?: 'company' | 'contact';
 }
 
 // ─── COMPONENT ───────────────────────────────────────────────────
@@ -158,6 +171,7 @@ export function CvrVerifyButton({
   label,
   compact = false,
   className,
+  scope = 'company',
 }: CvrVerifyButtonProps) {
   const { t, language } = useTranslation();
 
@@ -205,7 +219,7 @@ export function CvrVerifyButton({
     setResult(null);
 
     try {
-      const res = await fetch(`/api/cvr/lookup?cvr=${encodeURIComponent(cvrDigits)}`, {
+      const res = await fetch(`/api/cvr/lookup?cvr=${encodeURIComponent(cvrDigits)}&scope=${scope}`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
       });
@@ -269,7 +283,7 @@ export function CvrVerifyButton({
     } finally {
       loadingRef.current = false;
     }
-  }, [cvrDigits, isValid, onVerified, language, t]);
+  }, [cvrDigits, isValid, onVerified, language, t, scope]);
 
   // ─── RENDER ────────────────────────────────────────────────────
 
@@ -357,6 +371,10 @@ interface CvrInputWithVerifyProps {
   id?: string;
   required?: boolean;
   className?: string;
+  /** Who the CVR belongs to — see CvrVerifyButton.scope. Defaults to 'company'
+   *  (tenant's own CVR). Pass 'contact' when verifying a customer/supplier's
+   *  CVR so the lookup does NOT stamp the tenant's Company.cvrNumber. */
+  scope?: 'company' | 'contact';
 }
 
 export function CvrInputWithVerify({
@@ -368,6 +386,7 @@ export function CvrInputWithVerify({
   id = 'cvrNumber',
   required = false,
   className,
+  scope = 'company',
 }: CvrInputWithVerifyProps) {
   const { t, language } = useTranslation();
 
@@ -395,7 +414,7 @@ export function CvrInputWithVerify({
             className={`h-10 pl-9 ${className ?? ''}`}
           />
         </div>
-        <CvrVerifyButton cvr={value} onVerified={onVerified} />
+        <CvrVerifyButton cvr={value} onVerified={onVerified} scope={scope} />
       </div>
     </div>
   );

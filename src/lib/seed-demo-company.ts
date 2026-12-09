@@ -1898,6 +1898,364 @@ export async function seedDemoCompany(demoCompanyId: string, systemUserId: strin
     }
   }
 
+  // ─── 5c. Variation: fremmedvaluta, blandede satser, kreditnota, ekstra kontakter ──
+  //
+  // Disse poster udfylder de sidste datamæssige huller så demoen kan præsentere
+  // alle platformens funktioner med realistisk variation:
+  //   • Fremmedvaluta (USD + EUR) — demonstrerer valuta-banner i journalen
+  //   • Blandet momssats på én faktura (S25 + S12) — demonstrerer per-linje badges
+  //   • Kreditnota-faktura (documentType=CREDIT_NOTE) — synlig i salgslisten
+  //   • Hardware-indkøb (TechSupply Danmark — hidtil ubrugt kontakt)
+  //   • Sikkerhedstjeneste (Dansk IT Sikkerhed — hidtil ubrugt kontakt)
+  console.log('[seed-demo-company] Creating variation entries (foreign currency, mixed VAT, credit note)...')
+
+  // Hjælper: opret en fremmedvaluta-købstransaktion + JE i én transaktion.
+  // Transaction.amount = oprindelig valuta; amountDKK = DKK-konverteret.
+  // JournalEntry.currency + exchangeRate bærer valutaen; linjerne er i DKK.
+  const variationJEIds: Array<{ id: string; date: Date; description: string; reference: string; lineCount: number }> = []
+
+  // ── 1. USD-køb: Software licenser fra Global Tech Solutions Inc. ──
+  // $3.500 USD × 6.85 = 23.975 DKK. Reverse charge (KUF — import fra 3. land).
+  const usdNet = 3500
+  const usdRate = 6.85
+  const usdNetDKK = r(usdNet * usdRate) // 23.975
+  const usdVatDKK = vat25(usdNetDKK)   // 5.993,75 → 5.994
+  const usdGrossDKK = r(usdNetDKK + usdVatDKK)
+
+  const usdTx = await db.transaction.create({
+    data: {
+      date: d(CURRENT_YEAR, 5, 22),
+      type: 'PURCHASE',
+      amount: usdNet,                    // USD
+      currency: 'USD',
+      exchangeRate: usdRate,
+      amountDKK: usdNetDKK,              // DKK
+      description: 'Software licenser (GitHub Enterprise) – Global Tech Solutions Inc.',
+      supplierInvoiceNumber: 'GTS-US-04417',
+      vatPercent: 0,                     // 0% (reverse charge)
+      userId: systemUserId,
+      companyId: demoCompanyId,
+      invoiceId: null,
+    },
+  })
+  await new Promise((res) => setTimeout(res, 2)) // cuid-kollisionsguard
+
+  const usdJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 5, 22),
+        description: 'Software licenser (GitHub Enterprise) – Global Tech Solutions Inc.',
+        reference: `TX-${usdTx.id.slice(0, 8)}`,
+        status: 'POSTED',
+        currency: 'USD',
+        exchangeRate: usdRate,
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            { companyId: demoCompanyId, accountId: ac('8600'), debit: usdNetDKK, credit: 0, vatCode: 'KUF', description: 'Software licenser ekskl. moms (USD 3.500 × 6.85)' },
+            { companyId: demoCompanyId, accountId: ac('5410'), debit: usdVatDKK, credit: 0, vatCode: 'KUF', description: 'Indgående moms (import)' },
+            { companyId: demoCompanyId, accountId: ac('2000'), debit: 0, credit: usdNetDKK, vatCode: null, description: 'Leverandørgæld — Global Tech Solutions' },
+            { companyId: demoCompanyId, accountId: ac('4510'), debit: 0, credit: usdVatDKK, vatCode: 'KUF', description: 'Udgående moms (omvendt betalingspligt)' },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: usdJE.id, date: d(CURRENT_YEAR, 5, 22), description: 'Software licenser (GitHub Enterprise) – Global Tech Solutions Inc.', reference: `TX-${usdTx.id.slice(0, 8)}`, lineCount: 4 })
+
+  // ── 2. EUR-køb: Cloud hosting fra Stockholm Cloud Services AB ──
+  // €2.000 EUR × 7.45 = 14.900 DKK. Reverse charge (K26 — ydelseskøb fra EU).
+  const eurNet = 2000
+  const eurRate = 7.45
+  const eurNetDKK = r(eurNet * eurRate) // 14.900
+  const eurVatDKK = vat25(eurNetDKK)    // 3.725
+  const eurGrossDKK = r(eurNetDKK + eurVatDKK)
+
+  const eurTx = await db.transaction.create({
+    data: {
+      date: d(CURRENT_YEAR, 4, 18),
+      type: 'PURCHASE',
+      amount: eurNet,                    // EUR
+      currency: 'EUR',
+      exchangeRate: eurRate,
+      amountDKK: eurNetDKK,              // DKK
+      description: 'Cloud hosting (AWS Europa) – Stockholm Cloud Services AB',
+      supplierInvoiceNumber: 'SCS-EU-2024-0388',
+      vatPercent: 0,                     // 0% (reverse charge)
+      userId: systemUserId,
+      companyId: demoCompanyId,
+      invoiceId: null,
+    },
+  })
+  await new Promise((res) => setTimeout(res, 2))
+
+  const eurJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 4, 18),
+        description: 'Cloud hosting (AWS Europa) – Stockholm Cloud Services AB',
+        reference: `TX-${eurTx.id.slice(0, 8)}`,
+        status: 'POSTED',
+        currency: 'EUR',
+        exchangeRate: eurRate,
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            { companyId: demoCompanyId, accountId: ac('8600'), debit: eurNetDKK, credit: 0, vatCode: 'K26', description: 'Cloud hosting ekskl. moms (EUR 2.000 × 7.45)' },
+            { companyId: demoCompanyId, accountId: ac('5410'), debit: eurVatDKK, credit: 0, vatCode: 'K26', description: 'Indgående moms (ydelseskøb EU)' },
+            { companyId: demoCompanyId, accountId: ac('2000'), debit: 0, credit: eurNetDKK, vatCode: null, description: 'Leverandørgæld — Stockholm Cloud' },
+            { companyId: demoCompanyId, accountId: ac('4510'), debit: 0, credit: eurVatDKK, vatCode: 'K26', description: 'Udgående moms (omvendt betalingspligt)' },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: eurJE.id, date: d(CURRENT_YEAR, 4, 18), description: 'Cloud hosting (AWS Europa) – Stockholm Cloud Services AB', reference: `TX-${eurTx.id.slice(0, 8)}`, lineCount: 4 })
+
+  // ── 3. Blandet momssats-faktura: Konsulentydelse (S25) + Annoncering (S12) ──
+  // Kunde: Copenhagen Digital Hub. To linjer med forskellige satser på én faktura
+  // — demonstrerer per-linje badge-visning i journalen.
+  const mixedNet25 = 30000
+  const mixedVat25 = vat25(mixedNet25)  // 7.500
+  const mixedNet12 = 8000
+  const mixedVat12 = r(mixedNet12 * 0.12) // 960
+  const mixedTotal = r(mixedNet25 + mixedVat25 + mixedNet12 + mixedVat12) // 46.460
+  const mixedInvNumber = `NE-${CURRENT_YEAR}-${String(invoiceSeeds.length + 1).padStart(4, '0')}`
+  const mixedContact = CONTACT_DATA[1] // Copenhagen Digital Hub
+
+  await db.invoice.create({
+    data: {
+      invoiceNumber: mixedInvNumber,
+      customerName: mixedContact.name,
+      customerAddress: `${mixedContact.address}, ${mixedContact.postalCode} ${mixedContact.city}`,
+      customerEmail: mixedContact.email,
+      customerPhone: mixedContact.phone,
+      customerCvr: mixedContact.cvrNumber,
+      issueDate: d(CURRENT_YEAR, 6, 20),
+      dueDate: addDays(d(CURRENT_YEAR, 6, 20), 30),
+      lineItems: [
+        { description: 'IT-rådgivning og konsulentbistand', quantity: 1, unitPrice: mixedNet25, vatPercent: 25, vatCode: 'S25' },
+        { description: 'Annoncering i digitalt nyhedsbrev', quantity: 1, unitPrice: mixedNet12, vatPercent: 12, vatCode: 'S12' },
+      ],
+      subtotal: r(mixedNet25 + mixedNet12),
+      vatTotal: r(mixedVat25 + mixedVat12),
+      total: mixedTotal,
+      currency: 'DKK',
+      status: 'SENT',
+      contactId: contactIds[1],
+      userId: systemUserId,
+      companyId: demoCompanyId,
+    },
+  })
+
+  const mixedJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 6, 20),
+        description: `Tilgodehavende – Faktura ${mixedInvNumber} – ${mixedContact.name}`,
+        reference: mixedInvNumber,
+        status: 'POSTED',
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            { companyId: demoCompanyId, accountId: ac('1200'), debit: mixedTotal, credit: 0, vatCode: null, description: `${mixedInvNumber} – ${mixedContact.name}` },
+            { companyId: demoCompanyId, accountId: ac('4100'), debit: 0, credit: mixedNet25, vatCode: 'S25', description: 'IT-rådgivning og konsulentbistand' },
+            { companyId: demoCompanyId, accountId: ac('4000'), debit: 0, credit: mixedNet12, vatCode: 'S12', description: 'Annoncering i digitalt nyhedsbrev' },
+            { companyId: demoCompanyId, accountId: ac('4510'), debit: 0, credit: mixedVat25, vatCode: 'S25', description: 'Udgående moms 25%' },
+            { companyId: demoCompanyId, accountId: ac('4520'), debit: 0, credit: mixedVat12, vatCode: 'S12', description: 'Udgående moms 12%' },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: mixedJE.id, date: d(CURRENT_YEAR, 6, 20), description: `Tilgodehavende – Faktura ${mixedInvNumber} – ${mixedContact.name}`, reference: mixedInvNumber, lineCount: 5 })
+
+  // ── 4. Kreditnota-faktura (documentType=CREDIT_NOTE) ──
+  // Kunde: DataDrift ApS. Returneret del af en tidligere faktura.
+  // Synlig i salgslisten som kreditnota med grå/gul badge.
+  const cnInvNumber = `KRE-${CURRENT_YEAR}-0001`
+  const cnMixedNet = 12000
+  const cnMixedVat = vat25(cnMixedNet) // 3.000
+  const cnMixedTotal = r(cnMixedNet + cnMixedVat)
+  const cnContact = CONTACT_DATA[0] // DataDrift ApS
+
+  await db.invoice.create({
+    data: {
+      invoiceNumber: cnInvNumber,
+      documentType: 'CREDIT_NOTE',
+      customerName: cnContact.name,
+      customerAddress: `${cnContact.address}, ${cnContact.postalCode} ${cnContact.city}`,
+      customerEmail: cnContact.email,
+      customerPhone: cnContact.phone,
+      customerCvr: cnContact.cvrNumber,
+      issueDate: d(CURRENT_YEAR, 8, 10),
+      dueDate: d(CURRENT_YEAR, 8, 10),
+      lineItems: [
+        { description: 'Kreditnota – returneret konsulentydelse (overfakturering)', quantity: 1, unitPrice: cnMixedNet, vatPercent: 25, vatCode: 'S25' },
+      ],
+      subtotal: cnMixedNet,
+      vatTotal: cnMixedVat,
+      total: cnMixedTotal,
+      currency: 'DKK',
+      status: 'SENT',
+      contactId: contactIds[0],
+      userId: systemUserId,
+      companyId: demoCompanyId,
+    },
+  })
+
+  const cnFakturaJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 8, 10),
+        description: `Kreditnota – ${cnInvNumber} – ${cnContact.name}`,
+        reference: cnInvNumber,
+        status: 'POSTED',
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            // Kreditnota spejler faktura: Debet omsætning+moms, Kredit tilgodehavende
+            { companyId: demoCompanyId, accountId: ac('4100'), debit: cnMixedNet, credit: 0, vatCode: 'S25', description: 'Kreditnota – returneret konsulentydelse' },
+            { companyId: demoCompanyId, accountId: ac('4510'), debit: cnMixedVat, credit: 0, vatCode: 'S25', description: 'Udgående moms tilbageført' },
+            { companyId: demoCompanyId, accountId: ac('1200'), debit: 0, credit: cnMixedTotal, vatCode: null, description: `Tilgodehavende reduceret – ${cnContact.name}` },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: cnFakturaJE.id, date: d(CURRENT_YEAR, 8, 10), description: `Kreditnota – ${cnInvNumber} – ${cnContact.name}`, reference: cnInvNumber, lineCount: 3 })
+
+  // ── 5. Hardware-indkøb: 2 Lenovo ThinkPads fra TechSupply Danmark ──
+  // Kontakt index 4 = TechSupply Danmark (hidtil ubrugt). K25 (indlandskøb 25%).
+  const hwNet = 18000
+  const hwVat = vat25(hwNet) // 4.500
+  const hwGross = gross25(hwNet) // 22.500
+
+  const hwTx = await db.transaction.create({
+    data: {
+      date: d(CURRENT_YEAR, 2, 14),
+      type: 'PURCHASE',
+      amount: hwNet,
+      currency: 'DKK',
+      description: '2 × Lenovo ThinkPad T14s – TechSupply Danmark',
+      supplierInvoiceNumber: 'TSD-2025-0312',
+      vatPercent: 25,
+      userId: systemUserId,
+      companyId: demoCompanyId,
+      invoiceId: null,
+    },
+  })
+  await new Promise((res) => setTimeout(res, 2))
+
+  const hwJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 2, 14),
+        description: '2 × Lenovo ThinkPad T14s – TechSupply Danmark',
+        reference: `TX-${hwTx.id.slice(0, 8)}`,
+        status: 'POSTED',
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            { companyId: demoCompanyId, accountId: ac('1800'), debit: hwNet, credit: 0, vatCode: 'K25', description: 'IT-udstyr (2 × ThinkPad T14s) ekskl. moms' },
+            { companyId: demoCompanyId, accountId: ac('5410'), debit: hwVat, credit: 0, vatCode: 'K25', description: 'Indgående moms 25%' },
+            { companyId: demoCompanyId, accountId: ac('1100'), debit: 0, credit: hwGross, vatCode: null, description: 'Betaling fra bankkonto' },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: hwJE.id, date: d(CURRENT_YEAR, 2, 14), description: '2 × Lenovo ThinkPad T14s – TechSupply Danmark', reference: `TX-${hwTx.id.slice(0, 8)}`, lineCount: 3 })
+
+  // ── 6. Sikkerhedstjeneste: Penetrationstest fra Dansk IT Sikkerhed ──
+  // Kontakt index 6 = Dansk IT Sikkerhed (hidtil ubrugt). K25.
+  // Konto 8300 Rejseomkostninger findes — men til rådgivningstjenester bruger
+  // vi 8800 (Reklame og markedsføring) som den nærmeste generelle
+  // eksterne-tjeneste-konto i den aktuelle kontoplan.
+  const secNet = 25000
+  const secVat = vat25(secNet) // 6.250
+  const secGross = gross25(secNet) // 31.250
+
+  const secTx = await db.transaction.create({
+    data: {
+      date: d(CURRENT_YEAR, 9, 8),
+      type: 'PURCHASE',
+      amount: secNet,
+      currency: 'DKK',
+      description: 'Penetrationstest og sikkerhedsaudit – Dansk IT Sikkerhed',
+      supplierInvoiceNumber: 'DIS-2025-PEN-007',
+      vatPercent: 25,
+      userId: systemUserId,
+      companyId: demoCompanyId,
+      invoiceId: null,
+    },
+  })
+  await new Promise((res) => setTimeout(res, 2))
+
+  const secJE = await db.$transaction(async (tx) => {
+    const entry = await tx.journalEntry.create({
+      data: {
+        date: d(CURRENT_YEAR, 9, 8),
+        description: 'Penetrationstest og sikkerhedsaudit – Dansk IT Sikkerhed',
+        reference: `TX-${secTx.id.slice(0, 8)}`,
+        status: 'POSTED',
+        userId: systemUserId,
+        companyId: demoCompanyId,
+        lines: {
+          create: [
+            { companyId: demoCompanyId, accountId: ac('8800'), debit: secNet, credit: 0, vatCode: 'K25', description: 'Sikkerhedstjenester (penetrationstest) ekskl. moms' },
+            { companyId: demoCompanyId, accountId: ac('5410'), debit: secVat, credit: 0, vatCode: 'K25', description: 'Indgående moms 25%' },
+            { companyId: demoCompanyId, accountId: ac('1100'), debit: 0, credit: secGross, vatCode: null, description: 'Betaling fra bankkonto' },
+          ],
+        },
+      },
+    })
+    await assignVoucherNumberIfPosted(tx, entry.id, demoCompanyId, 'POSTED')
+    return entry
+  })
+  variationJEIds.push({ id: secJE.id, date: d(CURRENT_YEAR, 9, 8), description: 'Penetrationstest og sikkerhedsaudit – Dansk IT Sikkerhed', reference: `TX-${secTx.id.slice(0, 8)}`, lineCount: 3 })
+
+  // ── Audit logs for variation posterne ──
+  for (const v of variationJEIds) {
+    const posted = await db.journalEntry.findUnique({
+      where: { id: v.id },
+      select: { voucherNumber: true },
+    })
+    if (posted?.voucherNumber) {
+      await auditCreate(
+        systemUserId,
+        'JournalEntry',
+        v.id,
+        {
+          date: v.date,
+          description: v.description,
+          reference: v.reference,
+          voucherNumber: posted.voucherNumber,
+          status: 'POSTED',
+          lineCount: v.lineCount,
+        },
+        { source: 'demo_seed' },
+        demoCompanyId
+      )
+    }
+  }
+  console.log(`[seed-demo-company] Created ${variationJEIds.length} variation entries (foreign currency, mixed VAT, credit note, hardware, security)`)
+
   // ─── 6. Fiscal Periods ────────────────────────────────────────
   console.log('[seed-demo-company] Creating fiscal periods...')
   const fiscalPeriodData: {

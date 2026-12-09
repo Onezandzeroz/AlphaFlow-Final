@@ -1308,10 +1308,14 @@ export function ContactsPage({ user, autoOpenCreate, onAutoCreateConsumed }: Con
                 <CvrVerifyButton
                   cvr={formData.cvrNumber}
                   compact
+                  scope="contact"
                   onVerified={(info: CvrInfo) => {
                     // Auto-fill contact fields from the CVR register.
                     // Only fills fields that are currently empty so the
                     // user's manual entries are preserved.
+                    // scope="contact" ensures this lookup does NOT stamp
+                    // the tenant's own Company.cvrNumber/cvrVerifiedAt —
+                    // a contact's CVR must never overwrite the tenant's.
                     setFormData((prev) => ({
                       ...prev,
                       name: prev.name.trim() === '' && info.name ? info.name : prev.name,
