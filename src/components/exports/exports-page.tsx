@@ -463,23 +463,35 @@ export function ExportsPage({ user }: ExportsPageProps) {
   }, [saftFilteredTransactions, vatSummarySAFT]);
 
   // Export functions
+  // ── CSV export — Regnskab Basis format (Erhvervsstyrelsen compliant) ──
+  //
+  // This button previously generated a per-transaction CSV (komma-separeret,
+  // decimaler, én række pr. transaktion). Erhvervsstyrelsen testede med den
+  // fil og afviste formatet — de forventer Regnskab Basis (semikolon-separeret,
+  // heltal, én række pr. konto, CRLF linjeskift, Standardkontoplan 2026).
+  //
+  // Nu genererer begge CSV-knapper i UI'et (her på Eksport-siden og på
+  // Årsregnskab-siden) det samme Regnskab Basis format via /api/reports/annual-csv.
+  // Regnskab Basis er altid for et helt år — vi bruger den valgte periodes år.
   const exportCSV = useCallback(async () => {
     setIsExporting('csv');
     try {
-      const fromStr = format(mainPeriodRange.start, 'yyyy-MM-dd');
-      const toStr = format(mainPeriodRange.end, 'yyyy-MM-dd');
-      const response = await fetch(`/api/transactions/export?startDate=${fromStr}&endDate=${toStr}`);
+      const year = parseInt(periodYear, 10);
+      const response = await fetch(`/api/reports/annual-csv?year=${year}`);
+      if (!response.ok) {
+        throw new Error('Failed to generate CSV');
+      }
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `transactions-${fromStr}_to_${toStr}.csv`;
+      a.download = `regnskab-basis-${year}.csv`;
       a.click();
       window.URL.revokeObjectURL(url);
       toast.success(language === 'da' ? 'CSV eksporteret' : 'CSV exported', {
         description: language === 'da'
-          ? `posteringer-${fromStr}_to_${toStr}.csv er blevet downloadet`
-          : `transactions-${fromStr}_to_${toStr}.csv has been downloaded`,
+          ? `Regnskab Basis for ${year} er blevet downloadet`
+          : `Regnskab Basis for ${year} has been downloaded`,
       });
     } catch (error) {
       console.error('CSV export failed:', error);
@@ -487,7 +499,7 @@ export function ExportsPage({ user }: ExportsPageProps) {
     } finally {
       setIsExporting(null);
     }
-  }, [mainPeriodRange, language]);
+  }, [periodYear, language]);
 
   const exportVATReport = useCallback(() => {
     setIsExporting('vat');
@@ -1214,7 +1226,7 @@ export function ExportsPage({ user }: ExportsPageProps) {
 
       {/* Other Export Options */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {/* CSV Export */}
+        {/* CSV Export — Regnskab Basis (Erhvervsstyrelsen compliant) */}
         <Card className="stat-card border-0 shadow-lg dark:border dark:border-white/5 hover:shadow-xl transition-shadow">
           <CardContent className="p-4 sm:p-6">
             <div className="flex items-start gap-4">
@@ -1223,13 +1235,15 @@ export function ExportsPage({ user }: ExportsPageProps) {
               </div>
               <div className="flex-1 min-w-0">
                 <h3 className="font-semibold text-gray-900 dark:text-white">
-                  {t('transactionsCSV')}
+                  {language === 'da' ? 'Regnskab Basis CSV' : 'Regnskab Basis CSV'}
                 </h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                  {t('exportAllTransactions')}
+                  {language === 'da'
+                    ? 'Officiel Erhvervsstyrelsen-format (Standardkontoplan 2026, semikolon, heltal). Én række pr. konto for det valgte år.'
+                    : 'Official Erhvervsstyrelsen format (Standard Chart 2026, semicolon, integers). One row per account for the selected year.'}
                 </p>
                 <div className="mt-3 text-sm text-gray-600 dark:text-gray-300">
-                  {totals.count} {t('totalTransactions')} • {tc(totals.totalAmount)}
+                  {language === 'da' ? `År: ${periodYear}` : `Year: ${periodYear}`}
                 </div>
               </div>
             </div>
@@ -1243,7 +1257,7 @@ export function ExportsPage({ user }: ExportsPageProps) {
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              {t('downloadCSV')}
+              {language === 'da' ? 'Download CSV (Regnskab Basis)' : 'Download CSV (Regnskab Basis)'}
             </Button>
           </CardContent>
         </Card>
