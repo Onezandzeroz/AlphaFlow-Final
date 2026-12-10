@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { sproomClient } from '@/lib/sproom-client';
 import { db } from '@/lib/db';
 import { logger } from '@/lib/logger';
-import { Permission } from '@/lib/rbac';
+import { Permission, effectiveCompanyId } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
 
 /**
@@ -21,7 +21,7 @@ export const GET = withGuard(
     const expectedWebhookUrl = `${appUrl}/api/sproom/webhook`;
 
     const company = await db.company.findUnique({
-      where: { id: ctx.activeCompanyId! },
+      where: { id: effectiveCompanyId(ctx) },
       select: {
         id: true,
         name: true,

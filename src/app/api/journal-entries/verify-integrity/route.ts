@@ -37,7 +37,7 @@
 import { NextResponse } from 'next/server';
 import { rateLimit } from '@/lib/rate-limit';
 import { logger } from '@/lib/logger';
-import { Permission } from '@/lib/rbac';
+import { Permission, effectiveCompanyId } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
 import { verifyTenantChainIntegrity } from '@/lib/journal-hash-chain';
 import { auditLog, requestMetadata } from '@/lib/audit';
@@ -78,7 +78,7 @@ export const GET = withGuard(
         );
       }
 
-      const companyId = ctx.activeCompanyId!;
+      const companyId = effectiveCompanyId(ctx);
 
       // Run the chain walk. The function is defensive (catches DB errors
       // internally and reports them as broken entries with reason strings),

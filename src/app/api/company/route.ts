@@ -7,16 +7,23 @@ import { logger } from '@/lib/logger';
 import { notifyOwner } from '@/lib/notify-owner';
 import { notifyDataChange } from '@/lib/notify-data-change';
 import { maybeNotifyNemHandelAfterCompanySave } from '@/lib/nemhandel-notification';
+import { effectiveCompanyId } from '@/lib/rbac';
 
 const guard = routeConfig['/api/company'];
 
 // GET /api/company - Get active company info
+//
+// Oversight-aware: in oversight mode, returns the OVERSEEN tenant's company
+// info, NOT the SuperDev's own company. Uses `effectiveCompanyId(ctx)` which
+// resolves to oversightCompanyId in oversight mode, activeCompanyId otherwise.
 export const GET = withGuard(guard.GET!, async (request, ctx) => {
   try {
+    const resolvedCompanyId = effectiveCompanyId(ctx);
+
     // Use explicit `select` to avoid failures when Prisma schema has columns
     // that haven't been synced to the database yet (e.g. after adding new features).
     const company = await db.company.findUnique({
-      where: { id: ctx.activeCompanyId! },
+      where: { id: resolvedCompanyId },
       select: {
         id: true, logo: true, name: true, address: true, phone: true,
         postalCode: true, city: true, country: true,
@@ -46,7 +53,11 @@ export const GET = withGuard(guard.GET!, async (request, ctx) => {
     // update it so the frontend preview shows the correct year.
     // Note: nextInvoiceSequence is NOT reset here — the invoice creation code
     // handles the year-rollover sequence reset when the first invoice is created.
-    if (company && company.currentYear !== new Date().getFullYear()) {
+    //
+    // SKIP this auto-fix in oversight mode — it's a WRITE operation, and
+    // oversight is strictly read-only (the SuperDev must not mutate the
+    // overseen tenant's data).
+    if (company && company.currentYear !== new Date().getFullYear() && !ctx.isOversightMode) {
       await db.company.update({
         where: { id: company.id },
         data: { currentYear: new Date().getFullYear() },

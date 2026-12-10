@@ -309,6 +309,27 @@ export function companyScope(
   return { companyId: '__none__' };
 }
 
+/**
+ * Resolve the effective company ID for the current context — oversight-aware.
+ *
+ * Use this in API routes that need the companyId as a scalar (e.g. for
+ * `db.company.findUnique({ where: { id } })` or as a FK on writes) instead
+ * of `ctx.activeCompanyId` which returns the SuperDev's OWN company even in
+ * oversight mode.
+ *
+ *   - Oversight mode → oversightCompanyId (the overseen tenant)
+ *   - Normal mode → activeCompanyId (the user's own company)
+ *
+ * For Prisma findMany queries, prefer `tenantFilter(ctx)` / `companyScope(ctx)`
+ * which return a where-clause object. This helper is for scalar ID access.
+ */
+export function effectiveCompanyId(ctx: AuthContext): string {
+  if (ctx.isOversightMode && ctx.oversightCompanyId) {
+    return ctx.oversightCompanyId;
+  }
+  return ctx.activeCompanyId ?? '__none__';
+}
+
 // ─── TENANT FILTER ───────────────────────────────────────────────────
 
 /**

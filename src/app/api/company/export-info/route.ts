@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { withGuard } from '@/lib/route-guard';
 import { routeConfig } from '@/lib/route-config';
 import { logger } from '@/lib/logger';
+import { effectiveCompanyId } from '@/lib/rbac';
 
 /**
  * GET /api/company/export-info
@@ -11,7 +12,8 @@ import { logger } from '@/lib/logger';
  */
 export const GET = withGuard(routeConfig['/api/company/export-info'].GET!, async (request, ctx) => {
   try {
-    const companyId = ctx.activeCompanyId!;
+    // Oversight-aware: in oversight mode, use the overseen tenant's ID.
+    const companyId = effectiveCompanyId(ctx);
 
     // Fetch export audit logs (filter for exportGuid in-memory since Prisma JSON null filtering is strict)
     const exportLogs = await db.auditLog.findMany({

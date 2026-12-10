@@ -6,13 +6,15 @@ import type { CompanyEInvoiceConfig } from '@/lib/einvoice-sender';
 import { auditCreate, requestMetadata } from '@/lib/audit';
 import { logger } from '@/lib/logger';
 import { notifyDataChange } from '@/lib/notify-data-change';
+import { effectiveCompanyId } from '@/lib/rbac';
 
 const guard = routeConfig['/api/company/einvoice-settings'];
 
 // GET /api/company/einvoice-settings — Get company e-invoice settings
+// Oversight-aware: returns the OVERSEEN tenant's settings, not SuperDev's own.
 export const GET = withGuard(guard.GET!, async (request, ctx) => {
   try {
-    const settings = await getCompanyEInvoiceSettings(ctx.activeCompanyId!);
+    const settings = await getCompanyEInvoiceSettings(effectiveCompanyId(ctx));
 
     return NextResponse.json({ settings });
   } catch (error) {
