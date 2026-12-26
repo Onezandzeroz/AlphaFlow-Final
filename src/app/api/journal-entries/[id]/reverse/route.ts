@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { auditCancel, requestMetadata } from '@/lib/audit';
+import { auditCreate, auditCancel, requestMetadata } from '@/lib/audit';
 import { logger } from '@/lib/logger';
 import { tenantFilter, Permission } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
@@ -170,6 +170,33 @@ export const POST = withGuard(
       );
 
       // ── Audit log the reversal ──
+      //
+      // H3 fix (Erhvervsstyrelsen kolonne H, Bilag 1, 2): modposteringen skal
+      // FREMGÅ af revisionsloggen som en selvstændig "Oprettet"-hændelse.
+      // Tidligere fik kun originalen et CANCEL-indlæg, så modposteringen
+      // (Bilag 2) var usynlig i loggen. Nu får selve modposteringen et
+      // CREATE-indlæg med krydsreferencer i begge retninger:
+      //   • originalVoucherNumber → peger tilbage på Bilag 1
+      //   • CANCEL-indlægget på originalen peger (via reversalVoucherNumber)
+      //     frem til Bilag 2
+      await auditCreate(
+        ctx.id,
+        'JournalEntry',
+        reversal.id,
+        {
+          description: reversal.description,
+          reference: reversal.reference,
+          voucherNumber: reversalWithVoucher?.voucherNumber ?? null,
+          status: 'POSTED',
+          date: original.date.toISOString(),
+          isModposteringOf: original.voucherNumber ?? original.id,
+          originalEntryId: originalId,
+          originalVoucherNumber: original.voucherNumber ?? null,
+        },
+        requestMetadata(request),
+        ctx.activeCompanyId
+      );
+
       // Action: CANCEL on the original entry (the user-facing event), with
       // metadata linking original + reversal IDs so auditors can follow the
       // chain. The reversal entry itself is a normal POSTED creation and is

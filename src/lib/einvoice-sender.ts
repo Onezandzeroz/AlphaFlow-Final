@@ -38,6 +38,8 @@ import { validateOIOUBL } from '@/lib/oioubl-validator';
 import { NemHandelClient } from '@/lib/nemhandel-client';
 import { sproomClient } from '@/lib/sproom-client';
 import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
+// H6 fix: custom momskode-resolution ved JE-oprettelse (e-faktura flowet).
+import { resolveVatCodesForLines } from '@/lib/vat-resolve';
 
 // ─── ACCESS POINT SELECTION ────────────────────────────────────────
 //
@@ -1915,6 +1917,13 @@ async function createInvoiceAccrualJournalEntry(
   let totalGross = 0;
   const vatByRate: Record<number, number> = {};
 
+  // H6 fix: resolve custom momskoder (f.eks. "S07") til interne enum-koder
+  // før JE-linjerne bygges — samme mønster som createAccrualJournalEntry.
+  const vatResolutions = await resolveVatCodesForLines(
+    companyId,
+    lineItems.map((item) => item.vatCode),
+  );
+
   for (const item of lineItems) {
     if (!item.description?.trim() || (item.unitPrice ?? 0) <= 0) continue;
     const netAmount = Number(item.quantity) * Number(item.unitPrice);
@@ -1929,8 +1938,15 @@ async function createInvoiceAccrualJournalEntry(
       // used (including 0% codes — S23/SEU/S82… — where no VAT-account line
       // exists). VAT aggregators filter by account group, so coded revenue
       // lines never inflate VAT totals.
-      const lineVatCode =
-        item.vatCode && item.vatCode !== 'NONE' ? item.vatCode : null;
+      // H6 fix: custom koder resolves til intern enum-kode; ukendte koder
+      // gemmes som null (med advarsel) i stedet for at bryde Prisma-enum.
+      const resolvedVat = vatResolutions.get(item.vatCode ?? '');
+      if (item.vatCode && item.vatCode !== 'NONE' && !resolvedVat) {
+        logger.warn(
+          `[JOURNAL_ENTRY] Unknown VAT code "${item.vatCode}" on line "${item.description}" for ${invoice.invoiceNumber} — line booked without VAT code.`
+        );
+      }
+      const lineVatCode = resolvedVat?.stored ?? null;
       jeLines.push({
         accountId: revenueAccountId,
         debit: 0,

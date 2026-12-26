@@ -88,6 +88,7 @@ import {
 import { StandardMappingPanel } from '@/components/chart-of-accounts/standard-mapping-panel';
 import { VATMappingPanel } from '@/components/chart-of-accounts/vat-mapping-panel';
 import { PostingGuideAssistant } from '@/components/chart-of-accounts/posting-guide-assistant';
+import { StandardAccountCombobox } from '@/components/chart-of-accounts/standard-account-combobox';
 import { isProjectAccount } from '@/lib/project-chart-constants';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -296,6 +297,11 @@ interface AccountFormData {
   group: string;
   description: string;
   postingGuide: string;
+  // H8 fix (Erhvervsstyrelsen kolonne H, Bilag 2, 4, c): nyoprettede konti
+  // kan mappe direkte til den fællesoffentlige standardkontoplan (2026)
+  // VED OPRETTELSE — tidligere krævede det et separat visit til Mapping-fanen.
+  // "UNMAPPED" = ingen mapping valgt.
+  standardNumber: string;
 }
 
 const EMPTY_FORM: AccountFormData = {
@@ -306,6 +312,7 @@ const EMPTY_FORM: AccountFormData = {
   group: '',
   description: '',
   postingGuide: '',
+  standardNumber: 'UNMAPPED',
 };
 
 export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPageProps) {
@@ -386,7 +393,8 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
     formData.type !== '' ||
     formData.group !== '' ||
     formData.description.trim() !== '' ||
-    formData.postingGuide.trim() !== ''
+    formData.postingGuide.trim() !== '' ||
+    formData.standardNumber !== 'UNMAPPED'
   );
   const isEditDirty = !!editAccount && loadedEditStateRef.current !== null && (
     formData.name !== loadedEditStateRef.current.name ||
@@ -394,7 +402,8 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
     formData.type !== loadedEditStateRef.current.type ||
     formData.group !== loadedEditStateRef.current.group ||
     formData.description !== loadedEditStateRef.current.description ||
-    formData.postingGuide !== loadedEditStateRef.current.postingGuide
+    formData.postingGuide !== loadedEditStateRef.current.postingGuide ||
+    formData.standardNumber !== loadedEditStateRef.current.standardNumber
   );
   const addGuard = useWarnOnUnsaved(isAddDirty, {
     onConfirmDiscard: () => { clearAddDraft(); setShowAddDialog(false); },
@@ -579,6 +588,7 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
           group: typeof d.group === 'string' ? d.group : '',
           description: typeof d.description === 'string' ? d.description : '',
           postingGuide: typeof d.postingGuide === 'string' ? d.postingGuide : '',
+          standardNumber: typeof d.standardNumber === 'string' && d.standardNumber ? d.standardNumber : 'UNMAPPED',
         });
       } else {
         setFormData(EMPTY_FORM);
@@ -597,6 +607,8 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
       group: account.group,
       description: account.description || '',
       postingGuide: account.postingGuide || '',
+      // H8 fix: preindlæs eksisterende mapping fra kontoen.
+      standardNumber: account.publicStandardNumber || 'UNMAPPED',
     };
     // Merge any existing draft over server data (user edits win).
     const draft = readDraft(`account:edit:${account.id}`);
@@ -611,6 +623,7 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
         group: typeof d.group === 'string' ? d.group : serverForm.group,
         description: typeof d.description === 'string' ? d.description : serverForm.description,
         postingGuide: typeof d.postingGuide === 'string' ? d.postingGuide : serverForm.postingGuide,
+        standardNumber: typeof d.standardNumber === 'string' && d.standardNumber ? d.standardNumber : serverForm.standardNumber,
       };
     }
     setFormData(initial);
@@ -679,6 +692,27 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
         throw new Error(data.error || (isDanish ? 'Kunne ikke oprette konto' : 'Failed to create account'));
       }
 
+      // H8 fix: gem mapping til den fællesoffentlige standardkontoplan ved
+      // oprettelse (bruger det eksisterende standard-mapping endpoint).
+      // Non-fatal: fejl i mappingen blokerer ikke konto-oprettelsen.
+      const createdAccount = await response.json().catch(() => null) as { account?: { id: string } } | null;
+      if (formData.standardNumber && formData.standardNumber !== 'UNMAPPED' && createdAccount?.account?.id) {
+        const mapRes = await fetch('/api/accounts/standard-mapping', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mappings: [{ accountId: createdAccount.account.id, standardAccountNumber: formData.standardNumber }],
+          }),
+        });
+        if (!mapRes.ok) {
+          toast.warning(
+            isDanish
+              ? 'Kontoen blev oprettet, men mappingen til standardkontoplanen kunne ikke gemmes. Map den under fanen "Mapping".'
+              : 'The account was created, but the standard chart mapping could not be saved. Map it under the "Mapping" tab.'
+          );
+        }
+      }
+
       setShowAddDialog(false);
       clearAddDraft();
       await fetchAccounts();
@@ -714,6 +748,25 @@ export function ChartOfAccountsPage({ user, onNavigate }: ChartOfAccountsPagePro
         const isAccess = await handleMutationError(response, isDanish ? 'Opdater konto' : 'Update account');
         if (isAccess) { setIsSaving(false); return; }
         throw new Error(data.error || (isDanish ? 'Kunne ikke opdatere konto' : 'Failed to update account'));
+      }
+
+      // H8 fix: opdater mappingen til den fællesoffentlige standardkontoplan
+      // (kun når den er ændret — sparer et API-kald og undgår unødig audit).
+      if (editAccount && formData.standardNumber !== (editAccount.publicStandardNumber || 'UNMAPPED')) {
+        const mapRes = await fetch('/api/accounts/standard-mapping', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mappings: [{ accountId: editAccount.id, standardAccountNumber: formData.standardNumber }],
+          }),
+        });
+        if (!mapRes.ok) {
+          toast.warning(
+            isDanish
+              ? 'Kontoen blev opdateret, men mappingen til standardkontoplanen kunne ikke gemmes. Prøv igen under fanen "Mapping".'
+              : 'The account was updated, but the standard chart mapping could not be saved. Try again under the "Mapping" tab.'
+          );
+        }
       }
 
       setEditAccount(null);
@@ -1773,6 +1826,27 @@ function AccountFormDialog({
                 <p className="text-xs text-red-500">{formErrors.group}</p>
               )}
             </div>
+          </div>
+
+          {/* H8 fix: Mapping til den fællesoffentlige standardkontoplan (2026) —
+              kan vælges allerede ved oprettelse/redigering af kontoen (BEK 97
+              Bilag 2, 4, c: "værktøj til på en enkel måde at mappe egen
+              kontoplan til den fællesoffentlige standardkontoplan"). */}
+          <div className="space-y-2">
+            <Label className="dark:text-gray-300">
+              {isDanish ? 'Mapping til standardkontoplan (2026)' : 'Standard chart mapping (2026)'}
+            </Label>
+            <StandardAccountCombobox
+              value={formData.standardNumber}
+              onValueChange={(val) => onChangeFormData((f) => ({ ...f, standardNumber: val }))}
+              isUnmapped={formData.standardNumber === 'UNMAPPED'}
+              isDanish={isDanish}
+            />
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              {isDanish
+                ? 'Kobl kontoen til en officiel konto i den fællesoffentlige standardkontoplan — bruges til Regnskab Basis CSV, SAF-T og myndighedsindberetninger.'
+                : 'Link the account to an official account in the joint public standard chart of accounts — used for Regnskab Basis CSV, SAF-T and regulatory reporting.'}
+            </p>
           </div>
 
           {/* Description */}

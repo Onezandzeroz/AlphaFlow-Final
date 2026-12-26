@@ -7,6 +7,8 @@ import { sendVerificationEmail } from '@/lib/email-service';
 import { logger } from '@/lib/logger';
 import crypto from 'crypto';
 import { withGuard } from '@/lib/route-guard';
+// H4 fix (BEK 811): systemet tildeler initialer automatisk ved brugeroprettelse.
+import { deriveInitials } from '@/lib/user-initials';
 
 export const POST = withGuard({ auth: false }, async (request: NextRequest) => {
   try {
@@ -85,6 +87,11 @@ export const POST = withGuard({ auth: false }, async (request: NextRequest) => {
         email: normalizedEmail,
         password: hashedPassword,
         businessName,
+        // H4 fix (Erhvervsstyrelsen kolonne H, Bilag 1, 2, c — BEK 811):
+        // SYSTEMET tildeler initialer automatisk ved oprettelse — det er
+        // udbyderens ansvar og kan ikke afhænge af at brugeren selv indtaster
+        // dem senere. Initialerne må ikke være virksomhedsnavnet.
+        initials: deriveInitials(undefined, normalizedEmail),
       },
       select: {
         id: true,

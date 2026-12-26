@@ -50,6 +50,7 @@ import { useAccessErrorHandler } from '@/hooks/use-access-error-handler';
 import { useWriteAccessGuard } from '@/hooks/use-write-access-guard';
 import { MobileFilterDropdown } from '@/components/shared/mobile-filter-dropdown';
 import { ProjectSelector } from '@/components/projects/project-selector';
+import { VATCodeSelect } from '@/components/shared/vat-code-select';
 import {
   FileText,
   Plus,
@@ -141,6 +142,9 @@ interface JournalLineInput {
   debit: string;
   credit: string;
   description: string;
+  // H7 fix (Erhvervsstyrelsen kolonne H): momskode pr. linje — også på
+  // manuelle finansposteringer. "NONE" = ingen moms (gemmes som NULL).
+  vatCode: string;
   warning?: string;
 }
 
@@ -167,6 +171,7 @@ function createEmptyLine(): JournalLineInput {
     debit: '',
     credit: '',
     description: '',
+    vatCode: 'NONE',
   };
 }
 
@@ -448,6 +453,36 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     return { reversedOriginalRefs: refs, reversedVoucherNumbers: vouchers };
   }, [entries]);
 
+  // ── Modpostering pairing (H3 fix — Erhvervsstyrelsen kolonne H, Bilag 1, 2) ──
+  // "Modpostering Bilag 2 fremgår ikke af revisionsloggen. Det ses heller ikke
+  // på Bilag 1 at denne er blevet modposteret." — UI'et viser nu KRYDS-
+  // REFERENCERNE direkte: originalen viser "Modposteret som Bilag X" og
+  // modposteringen viser "Modpostering af Bilag Y".
+  const { reversalByOriginalVoucher, originalVoucherByReversalId } = useMemo(() => {
+    const byVoucher = new Map<string, JournalEntry>();
+    const origByReversalId = new Map<string, string>();
+    const entryByVoucher = new Map<string, JournalEntry>();
+    for (const e of entries) {
+      if (e.voucherNumber) entryByVoucher.set(e.voucherNumber, e);
+    }
+    for (const e of entries) {
+      if (!e.reference?.startsWith('REVERSAL-')) continue;
+      const originalRef = e.reference.slice('REVERSAL-'.length);
+      // R4-fix-format: REVERSAL-<voucherNumber> (rent tal). Fald tilbage til
+      // id8-/reference-match for ældre modposteringer.
+      const original = /^\d+$/.test(originalRef)
+        ? entryByVoucher.get(originalRef)
+        : entries.find(
+            (x) => x.id.endsWith(originalRef) || (x.reference && x.reference === originalRef)
+          );
+      if (original?.voucherNumber) {
+        byVoucher.set(original.voucherNumber, e);
+        origByReversalId.set(e.id, original.voucherNumber);
+      }
+    }
+    return { reversalByOriginalVoucher: byVoucher, originalVoucherByReversalId: origByReversalId };
+  }, [entries]);
+
   const filteredEntries = useMemo(() => {
     if (!searchQuery.trim()) return entries;
     const q = searchQuery.toLowerCase();
@@ -597,6 +632,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                 debit: typeof l.debit === 'string' ? l.debit : '',
                 credit: typeof l.credit === 'string' ? l.credit : '',
                 description: typeof l.description === 'string' ? l.description : '',
+                vatCode: typeof l.vatCode === 'string' && l.vatCode ? l.vatCode : 'NONE',
               })
             )
           );
@@ -630,6 +666,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
         debit: l.debit ? String(l.debit) : '',
         credit: l.credit ? String(l.credit) : '',
         description: l.description || '',
+        // H7 fix: preindlæs linjens momskode (null/NONE → "NONE").
+        vatCode: l.vatCode || 'NONE',
       }))
     );
     // Ensure at least 2 lines
@@ -753,6 +791,21 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
     return { totalDebit, totalCredit, isBalanced, hasBothFields, diff };
   }, [formLines]);
 
+  // ─── Foreign currency conversion preview (H2 fix) ────────────────────
+  // Beløbene der indtastes i formen er i DEN VALGTE VALUTA. Backend konverterer
+  // alle linjer til DKK med kursen før bogføring — her vises omregningen LIVE
+  // (pr. linje + total) så brugeren altid ser hvad der lander i regnskabet.
+  const formRateNum = parseFloat(formExchangeRate);
+  const isForeignCurrency = formCurrency !== 'DKK' && !isNaN(formRateNum) && formRateNum > 0;
+  const toDKK = useCallback(
+    (value: string): number | null => {
+      if (!isForeignCurrency) return null;
+      const v = parseFloat(value) || 0;
+      return Math.round(v * formRateNum * 100) / 100;
+    },
+    [isForeignCurrency, formRateNum]
+  );
+
   const canSubmit = useMemo(() => {
     const hasDate = !!formDate;
     const hasDescription = formDescription.trim().length > 0;
@@ -797,6 +850,8 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
           debit: parseFloat(l.debit) || 0,
           credit: parseFloat(l.credit) || 0,
           description: l.description || undefined,
+          // H7 fix: send momskode pr. linje (NONE → udefineret → NULL i DB).
+          vatCode: l.vatCode && l.vatCode !== 'NONE' ? l.vatCode : undefined,
           projectId: formProjectId || undefined,
         }));
 
@@ -1303,15 +1358,16 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           {entry.description}
                         </span>
 
-                        {/* Bogført af (booked by) — R5 fix. Viser initialer/navn for
-                            den bruger der oprettede/bogførte posteringen. Returneres
-                            fra backenden via `user`-relationen (se /api/journal-entries). */}
+                        {/* Bogført af (booked by) — R5 fix + H4 fix. Viser initialer/navn for
+                            den bruger der oprettede/bogførte posteringen. H4 fix (BEK 811):
+                            businessName (virksomhedsnavnet) bruges ALDRIG som identifikator.
+                            Initialer er systemtildelte (server-fallback via deriveInitials). */}
                         {entry.user && (
                           <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 shrink-0">
                             <UserCircle className="h-3 w-3" />
                             <span className="hidden sm:inline">{isDanish ? 'Bogført af' : 'Booked by'}:</span>
                             <span className="font-medium">
-                              {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || entry.user.businessName || (isDanish ? 'Ukendt' : 'Unknown')}
+                              {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || (isDanish ? 'Ukendt' : 'Unknown')}
                             </span>
                           </span>
                         )}
@@ -1522,7 +1578,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                                 <UserCircle className="h-3.5 w-3.5" />
                                 {isDanish ? 'Bogført af' : 'Booked by'}:{' '}
                                 <span className="font-medium text-gray-700 dark:text-gray-300">
-                                  {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || entry.user.businessName || (isDanish ? 'Ukendt' : 'Unknown')}
+                                  {entry.user.initials || entry.user.displayName || entry.user.email?.split('@')[0] || (isDanish ? 'Ukendt' : 'Unknown')}
                                 </span>
                               </span>
                             )}
@@ -1646,25 +1702,50 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                             </div>
                           )}
 
-                          {/* Reversal note — shown inside the collapsible field when expanded */}
-                          {isReversal && isExpanded && (
-                            <div className="mt-2 flex items-start gap-2 text-xs text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/5 rounded-lg p-2.5">
-                              <RotateCcw className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                              <span>
-                                {isDanish ? 'Modpostering — denne journalpost neutraliserer en annulleret postering (bogføringsloven §10-12)' : 'Reversal entry — this journal entry neutralises a cancelled entry (Bookkeeping Act §10-12)'}
-                              </span>
-                            </div>
-                          )}
+                          {/* Reversal note — shown inside the collapsible field when expanded.
+                              H3 fix: peger på originalens bilagsnummer (krydsreference).
+                          */}
+                          {isReversal && isExpanded && (() => {
+                            const origVoucher = originalVoucherByReversalId.get(entry.id);
+                            return (
+                              <div className="mt-2 flex items-start gap-2 text-xs text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/5 rounded-lg p-2.5">
+                                <RotateCcw className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                <span>
+                                  {origVoucher
+                                    ? (isDanish
+                                      ? `Modpostering af Bilag ${origVoucher} — denne journalpost neutraliserer den annullerede postering (bogføringsloven §10-12)`
+                                      : `Reversal of voucher ${origVoucher} — this journal entry neutralises the cancelled entry (Bookkeeping Act §10-12)`)
+                                    : (isDanish
+                                      ? 'Modpostering — denne journalpost neutraliserer en annulleret postering (bogføringsloven §10-12)'
+                                      : 'Reversal entry — this journal entry neutralises a cancelled entry (Bookkeeping Act §10-12)')}
+                                </span>
+                              </div>
+                            );
+                          })()}
 
-                          {/* Original reversed note — shown on the parent entry that was cancelled */}
-                          {isOriginalReversed && isExpanded && (
-                            <div className="mt-2 flex items-start gap-2 text-xs text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-500/5 rounded-lg p-2.5">
-                              <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                              <span>
-                                {isDanish ? 'Denne postering er annulleret — en modpostering har neutraliseret den (bogføringsloven §10-12)' : 'This entry has been cancelled — a reversal entry has neutralised it (Bookkeeping Act §10-12)'}
-                              </span>
-                            </div>
-                          )}
+                          {/* Original reversed note — shown on the parent entry that was cancelled.
+                              H3 fix: krydsreferencen til modposteringens bilagsnummer vises
+                              explicit så sporbarheden original ↔ modpostering er synlig på
+                              selve bilaget (ikke kun via parringen i listen). */}
+                          {isOriginalReversed && isExpanded && (() => {
+                            const reversalVoucher = entry.voucherNumber
+                              ? reversalByOriginalVoucher.get(entry.voucherNumber)?.voucherNumber
+                              : undefined;
+                            return (
+                              <div className="mt-2 flex items-start gap-2 text-xs text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-500/5 rounded-lg p-2.5">
+                                <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                <span>
+                                  {reversalVoucher
+                                    ? (isDanish
+                                      ? `Denne postering er annulleret — modposteret som Bilag ${reversalVoucher} (bogføringsloven §10-12)`
+                                      : `This entry has been cancelled — reversed as voucher ${reversalVoucher} (Bookkeeping Act §10-12)`)
+                                    : (isDanish
+                                      ? 'Denne postering er annulleret — en modpostering har neutraliseret den (bogføringsloven §10-12)'
+                                      : 'This entry has been cancelled — a reversal entry has neutralised it (Bookkeeping Act §10-12)')}
+                                </span>
+                              </div>
+                            );
+          })()}
                         </div>
                       )}
                     </div>
@@ -1708,8 +1789,15 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           <XCircle className="h-3 w-3" />
                           {isDanish ? 'Annulleret' : 'Cancelled'}
                         </Badge>
+                        {/* H3 fix: krydsreferencer i den kollapsede par-række —
+                            brugeren ser hvilke bilagsnumre parret består af. */}
                         <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0">
                           {isDanish ? '2 poster · netto 0' : '2 entries · net 0'}
+                          {orig.voucherNumber && group.reversal.voucherNumber && (
+                            <span className="ml-1.5 font-mono">
+                              · {isDanish ? 'bilag' : 'vouchers'} {orig.voucherNumber}+{group.reversal.voucherNumber}
+                            </span>
+                          )}
                         </span>
                         <span className="text-sm font-semibold tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
                           {isDanish ? '0,00 kr' : '0.00 kr'}
@@ -2022,9 +2110,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
 
               {/* Lines */}
               <div className="space-y-2">
-                {/* Desktop header — wider amounts + text columns */}
+                {/* Desktop header — wider amounts + text columns.
+                    H7 fix: moms-kolonne tilføjet (m. momskode pr. linje). */}
                 <div className="hidden sm:grid grid-cols-12 gap-2 px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider bg-gray-50/50 dark:bg-white/5 rounded-md">
-                  <div className="col-span-4">
+                  <div className="col-span-3">
                     {isDanish ? 'Konto' : 'Account'} <span className="text-red-500">*</span>
                   </div>
                   <div className="col-span-2 text-right">
@@ -2033,7 +2122,10 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                   <div className="col-span-2 text-right">
                     {isDanish ? 'Kredit' : 'Credit'}
                   </div>
-                  <div className="col-span-3">
+                  <div className="col-span-2">
+                    {isDanish ? 'Moms' : 'VAT'}
+                  </div>
+                  <div className="col-span-2">
                     {isDanish ? 'Tekst' : 'Note'}
                   </div>
                   <div className="col-span-1" />
@@ -2051,7 +2143,7 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                       }`}
                     >
                       {/* Account Select */}
-                      <div className="sm:col-span-4 sm:px-1 min-w-0">
+                      <div className="sm:col-span-3 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Konto' : 'Account'} <span className="text-red-500">*</span>
@@ -2109,6 +2201,16 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           placeholder="0,00"
                           className="bg-white dark:bg-[#1a1f1e] text-sm h-9 text-right font-mono"
                         />
+                        {/* H2 fix: live DKK-omregning pr. linje */}
+                        {(() => {
+                          const dkk = toDKK(line.debit);
+                          if (dkk === null || !(parseFloat(line.debit) > 0)) return null;
+                          return (
+                            <p className="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400 text-right font-mono">
+                              ≈ {formatCurrencyValue(dkk, language)} kr
+                            </p>
+                          );
+                        })()}
                       </div>
 
                       {/* Credit */}
@@ -2127,10 +2229,36 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                           placeholder="0,00"
                           className="bg-white dark:bg-[#1a1f1e] text-sm h-9 text-right font-mono"
                         />
+                        {/* H2 fix: live DKK-omregning pr. linje */}
+                        {(() => {
+                          const dkk = toDKK(line.credit);
+                          if (dkk === null || !(parseFloat(line.credit) > 0)) return null;
+                          return (
+                            <p className="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400 text-right font-mono">
+                              ≈ {formatCurrencyValue(dkk, language)} kr
+                            </p>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Moms (H7 fix — Erhvervsstyrelsen: "Det skal være muligt at
+                          vælge momskoder på alle slags posteringer") */}
+                      <div className="sm:col-span-2 sm:px-1 min-w-0">
+                        {idx === 0 && (
+                          <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
+                            {isDanish ? 'Moms' : 'VAT'}
+                          </Label>
+                        )}
+                        <VATCodeSelect
+                          value={line.vatCode}
+                          onValueChange={(code) => updateLine(line._key, 'vatCode', code)}
+                          direction="all"
+                          triggerClassName="h-9 bg-white dark:bg-[#1a1f1e] w-full"
+                        />
                       </div>
 
                       {/* Description */}
-                      <div className="sm:col-span-3 sm:px-1 min-w-0">
+                      <div className="sm:col-span-2 sm:px-1 min-w-0">
                         {idx === 0 && (
                           <Label className="sm:hidden text-[10px] text-gray-500 dark:text-gray-400 mb-0.5 block">
                             {isDanish ? 'Tekst' : 'Note'}
@@ -2225,6 +2353,33 @@ export function JournalEntriesPage({ user }: JournalEntriesPageProps) {
                     </p>
                   </div>
                 </div>
+                {/* H2 fix: konverterede DKK-totaler ved fremmed valuta — brugeren
+                    ser præcis hvad der bogføres i regnskabet (beløb i DKK). */}
+                {isForeignCurrency && (
+                  <div className="pt-2 border-t border-gray-200 dark:border-gray-700 grid grid-cols-2 gap-4">
+                    <div className="text-right">
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        {isDanish ? 'Debet i DKK' : 'Debit in DKK'} ({formCurrency} {formRateNum})
+                      </span>
+                      <p className="text-sm font-semibold font-mono text-blue-600 dark:text-blue-400">
+                        ≈ {formatCurrencyValue(toDKK(String(balanceInfo.totalDebit)) ?? 0, language)} kr
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        {isDanish ? 'Kredit i DKK' : 'Credit in DKK'} ({formCurrency} {formRateNum})
+                      </span>
+                      <p className="text-sm font-semibold font-mono text-blue-600 dark:text-blue-400">
+                        ≈ {formatCurrencyValue(toDKK(String(balanceInfo.totalCredit)) ?? 0, language)} kr
+                      </p>
+                    </div>
+                    <div className="col-span-2 text-[11px] text-gray-500 dark:text-gray-400">
+                      {isDanish
+                        ? 'Beløbene indtastes i ' + formCurrency + ' og bogføres automatisk omregnet til DKK med transaktionsdagens kurs.'
+                        : 'Amounts are entered in ' + formCurrency + ' and automatically converted to DKK at the transaction-day rate when posted.'}
+                    </div>
+                  </div>
+                )}
                 {!balanceInfo.isBalanced && (balanceInfo.totalDebit > 0 || balanceInfo.totalCredit > 0) && (
                   <p className="text-xs text-red-500 text-center">
                     {isDanish

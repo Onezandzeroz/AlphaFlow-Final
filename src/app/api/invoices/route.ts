@@ -7,6 +7,14 @@ import { withGuard } from '@/lib/route-guard';
 import { ensureInitialBackup } from '@/lib/backup-scheduler';
 import { notifyDataChanges } from '@/lib/notify-data-change';
 import { createCashReceiptJournalEntry } from './[id]/route';
+// H9 fix (Erhvervsstyrelsen kolonne H): ALLE registreringer skal have et
+// fortløbende bilagsnummer (bogføringsloven §9 + §14) — også modposteringer
+// oprettet ved annullering af salgsfakturaer. Tidligere blev reversal-JE'er
+// oprettet POSTED uden bilagsnummer og uden hash-sealing, hvilket betød at
+// SAF-T-eksporten (som kræver bilagsnummer på hver transaktion) måtte
+// springe dem over. Nu tildeler vi nummer + forsegler hash-kæden atomært.
+import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
+import { sealJournalEntry } from '@/lib/journal-hash-chain';
 
 // GET /api/invoices - List all non-cancelled invoices
 export const GET = withGuard(
@@ -458,35 +466,87 @@ export const DELETE = withGuard(
       // i dag — det er helt i orden jf. bogføringslovens god praksis.
       //
       // Reference: `REVERSAL-<invoiceNumber>` kobler modposteringen til originalen.
+      //
+      // H9 fix: voucher-tildeling + hash-sealing sker nu i SAMME transaktion
+      // som oprettelsen — samme mønster som /api/journal-entries/[id]/reverse.
+      // Dermed kan en annullerings-modpostering aldrig eksistere som POSTED
+      // uden bilagsnummer (bogføringsloven §9/§14) og altid forsegles i
+      // hash-kæden (§10-12).
+      const reversalAuditRefs: Array<{ id: string; voucherNumber: string | null; reference: string | null }> = [];
       for (const originalJE of originalJournalEntries) {
-        const reversalJE = await db.journalEntry.create({
-          data: {
-            // Korrekt transaktionsdato = originalens dato (lander i rigtig periode)
-            date: originalJE.date,
-            description: `Annullering – ${originalJE.description}`,
-            reference: `REVERSAL-${originalJE.reference || invoice.invoiceNumber}`,
-            status: 'POSTED',
-            userId: ctx.id,
-            companyId: ctx.activeCompanyId!,
-            currency: originalJE.currency || 'DKK',
-            exchangeRate: originalJE.exchangeRate ? Number(originalJE.exchangeRate) : null,
-            lines: {
-              create: originalJE.lines.map((line) => ({
-                companyId: line.companyId,
-                account: { connect: { id: line.accountId } },
-                // Swap debit ↔ credit to reverse the entry
-                debit: Number(line.credit) || 0,
-                credit: Number(line.debit) || 0,
-                description: `Annullering – ${line.description || ''}`,
-                vatCode: line.vatCode,
-                ...(line.projectId ? { project: { connect: { id: line.projectId } } } : {}),
-              })),
+        const reversalJE = await db.$transaction(async (tx) => {
+          const je = await tx.journalEntry.create({
+            data: {
+              // Korrekt transaktionsdato = originalens dato (lander i rigtig periode)
+              date: originalJE.date,
+              description: `Annullering – ${originalJE.description}`,
+              reference: `REVERSAL-${originalJE.reference || invoice.invoiceNumber}`,
+              status: 'POSTED',
+              userId: ctx.id,
+              companyId: ctx.activeCompanyId!,
+              currency: originalJE.currency || 'DKK',
+              exchangeRate: originalJE.exchangeRate ? Number(originalJE.exchangeRate) : null,
+              lines: {
+                create: originalJE.lines.map((line) => ({
+                  companyId: line.companyId,
+                  account: { connect: { id: line.accountId } },
+                  // Swap debit ↔ credit to reverse the entry
+                  debit: Number(line.credit) || 0,
+                  credit: Number(line.debit) || 0,
+                  description: `Annullering – ${line.description || ''}`,
+                  vatCode: line.vatCode,
+                  ...(line.projectId ? { project: { connect: { id: line.projectId } } } : {}),
+                })),
+              },
             },
-          },
+          });
+
+          // H9 fix: tildel fortløbende bilagsnummer (§9 + §14).
+          await assignVoucherNumberIfPosted(tx, je.id, ctx.activeCompanyId!, 'POSTED');
+
+          // Seal ind i hash-kæden (§10-12) — efter voucher-tildeling, så
+          // bilagsnummeret indgår i den kanoniske hash.
+          await sealJournalEntry(tx, je.id, ctx.activeCompanyId!);
+
+          return je;
         });
 
+        // Re-fetch for at få det tildelte bilagsnummer (create() returnerer det ikke).
+        const reversalWithVoucher = await db.journalEntry.findUnique({
+          where: { id: reversalJE.id },
+          select: { voucherNumber: true },
+        });
+        reversalAuditRefs.push({
+          id: reversalJE.id,
+          voucherNumber: reversalWithVoucher?.voucherNumber ?? null,
+          reference: reversalJE.reference,
+        });
+
+        // H3 fix: modposteringen får sit eget CREATE-indlæg i revisionsloggen
+        // med direkte reference til originalens bilagsnummer, så sporbarheden
+        // "original → modpostering" kan følges i loggen alene.
+        await auditCreate(
+          ctx.id,
+          'JournalEntry',
+          reversalJE.id,
+          {
+            description: reversalJE.description,
+            reference: reversalJE.reference,
+            voucherNumber: reversalWithVoucher?.voucherNumber ?? null,
+            status: 'POSTED',
+            date: originalJE.date.toISOString(),
+            // Link tilbage til originalen — gør modposteringen oplag at følge
+            // i revisionsloggen (Erhvervsstyrelsen kolonne H, Bilag 1, 2).
+            isReversalOfInvoice: invoice.invoiceNumber,
+            originalInvoiceId: id,
+            originalVoucherNumbers: originalJournalEntries.map((je) => je.voucherNumber).filter((v): v is string => !!v),
+          },
+          requestMetadata(request),
+          ctx.activeCompanyId
+        );
+
         logger.info(
-          `[INVOICE CANCEL] Created reversal journal entry ${reversalJE.id} (reference: ${reversalJE.reference}, date: ${originalJE.date.toISOString()}) for invoice ${invoice.invoiceNumber}`
+          `[INVOICE CANCEL] Created reversal journal entry ${reversalJE.id} (voucher: ${reversalWithVoucher?.voucherNumber ?? 'n/a'}, reference: ${reversalJE.reference}, date: ${originalJE.date.toISOString()}) for invoice ${invoice.invoiceNumber}`
         );
       }
 
@@ -496,7 +556,13 @@ export const DELETE = withGuard(
         'Invoice',
         id,
         reason,
-        requestMetadata(request),
+        {
+          ...requestMetadata(request),
+          // H3 fix: medtag modposteringernes bilagsnumre i annullerings-
+          // indlægget, så "Annulleret"-hændelsen peger direkte på den/de
+          // modposteringer der neutraliserede fakturaens posteringer.
+          reversalJournalEntries: reversalAuditRefs,
+        },
         ctx.activeCompanyId
       );
 

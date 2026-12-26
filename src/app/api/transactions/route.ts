@@ -10,6 +10,10 @@ import { enrichTransactionsWithVAT } from '@/lib/vat-utils';
 import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
 import { notifyDataChanges } from '@/lib/notify-data-change';
 import { VAT_RATE_MAP, REVERSE_CHARGE_CODES } from '@/lib/vat-codes';
+// H5 fix (Erhvervsstyrelsen kolonne H, Bilag 1, 3, a): custom momskoder
+// (f.eks. "K23") skal kunne vælges ved køb og posteres korrekt. Resolvers
+// til intern enum-kode + egen sats ved bogføring — ukendte koder afvises.
+import { resolveVatCodesForLines, resolveVatCodeForPosting } from '@/lib/vat-resolve';
 import { sealJournalEntry, sealTransaction, findClosedFiscalPeriod } from '@/lib/journal-hash-chain';
 
 // GET - Fetch all non-cancelled transactions for the logged-in user
@@ -337,6 +341,71 @@ export const POST = withGuard({
     const validTypes = Object.values(TransactionType);
     const txType = type && validTypes.includes(type) ? type : 'SALE';
 
+    // ─── H5 fix: resolve custom momskoder på linjeposter ───
+    // Custom momskoder (CustomVatCode, f.eks. "K23" eller "K040-mapped") kan
+    // ikke gemmes direkte i JournalEntryLine.vatCode (Prisma enum). Vi resolver
+    // hver kode til dens interne repræsentation (via officiel standardkode-
+    // mapping eller fallback efter retning+sats) OG bevarer den custom sats
+    // så momsbeløbet beregnes med den rate brugeren valgte. Ukendte koder → 400.
+    const hasLineItems = !!(lineItems && Array.isArray(lineItems) && lineItems.length > 0);
+    type EffectiveLineItem = {
+      accountId: string;
+      description?: string;
+      netAmount: number;
+      vatCode: VATCode | null;
+      customRate?: number;
+    };
+    let effectiveLineItems: EffectiveLineItem[] = [];
+    const customVatAudit: Array<{ originalCode: string; storedCode: string; rate: number; name?: string }> = [];
+    if (txType === 'PURCHASE' && hasLineItems) {
+      const rawLineItems = lineItems as Array<{ accountId: string; description?: string; netAmount: number; vatCode?: string }>;
+      const resolutions = await resolveVatCodesForLines(
+        ctx.activeCompanyId!,
+        rawLineItems.map((li) => li.vatCode),
+      );
+      for (const li of rawLineItems) {
+        const res = resolutions.get(li.vatCode ?? '');
+        if (!res) {
+          return NextResponse.json(
+            { error: `Ukendt momskode "${li.vatCode}". Vælg en gyldig kode eller opret den under Kontoplan → Momskoder. / Unknown VAT code "${li.vatCode}".` },
+            { status: 400 }
+          );
+        }
+        effectiveLineItems.push({
+          accountId: li.accountId,
+          description: li.description,
+          netAmount: Number(li.netAmount),
+          vatCode: res.stored,
+          ...(res.isCustom ? { customRate: res.rate } : {}),
+        });
+        if (res.isCustom && res.originalCode) {
+          customVatAudit.push({ originalCode: res.originalCode, storedCode: res.stored ?? 'NONE', rate: res.rate, name: res.customName });
+        }
+      }
+    } else {
+      // Non-purchase types (SALE/BANK/etc.) don't create JE lines from lineItems —
+      // keep the raw payload shape for downstream code.
+      effectiveLineItems = hasLineItems ? (lineItems as EffectiveLineItem[]) : [];
+    }
+
+    // Solution A (uden lineItems): resolve den aggregate momskode tilsvarende.
+    let effectiveBodyVatCode: VATCode | null = null;
+    let effectiveBodyVatRate: number | undefined;
+    if (txType === 'PURCHASE' && !hasLineItems && bodyVatCode) {
+      const res = await resolveVatCodeForPosting(ctx.activeCompanyId!, bodyVatCode);
+      if (!res) {
+        return NextResponse.json(
+          { error: `Ukendt momskode "${bodyVatCode}". / Unknown VAT code "${bodyVatCode}".` },
+          { status: 400 }
+        );
+      }
+      effectiveBodyVatCode = res.stored;
+      if (res.isCustom) {
+        effectiveBodyVatRate = res.rate;
+        customVatAudit.push({ originalCode: res.originalCode!, storedCode: res.stored ?? 'NONE', rate: res.rate, name: res.customName });
+      }
+    }
+
     // Validate amount
     const parsedAmount = parseFloat(amount);
     if (isNaN(parsedAmount)) {
@@ -415,12 +484,15 @@ export const POST = withGuard({
       }
 
       // Check which VAT rates are needed (Solution B: per-line VAT codes)
+      // H5 fix: brug resolved koder + custom satser.
       const neededRates = new Set<number>();
-      if (lineItems && Array.isArray(lineItems)) {
-        for (const li of lineItems) {
-          const rate = VAT_RATE_MAP[li.vatCode] ?? 0;
+      if (txType === 'PURCHASE' && hasLineItems) {
+        for (const li of effectiveLineItems) {
+          const rate = li.customRate ?? VAT_RATE_MAP[li.vatCode as string] ?? 0;
           if (rate > 0) neededRates.add(rate);
         }
+      } else if (txType === 'PURCHASE' && effectiveBodyVatRate !== undefined) {
+        if (effectiveBodyVatRate > 0) neededRates.add(effectiveBodyVatRate);
       } else {
         // Backward compat (Solution A): single vatPercent
         const vatPct = vatPercent ?? 25;
@@ -551,9 +623,10 @@ export const POST = withGuard({
             if (!offsetAccount) throw new Error('Kunne ikke finde modkonto. Vælg en bank- eller kreditorkonto. / Could not find offset account. Select a bank or creditor account.');
 
             // Cache VAT accounts to avoid repeated queries
+            // H5 fix: custom satser (li.customRate) bruges til kontovalg.
             const vatAccountCache: Record<number, string | null> = {};
-            for (const li of lineItems) {
-              const rate = VAT_RATE_MAP[li.vatCode] ?? 0;
+            for (const li of effectiveLineItems) {
+              const rate = li.customRate ?? VAT_RATE_MAP[li.vatCode as string] ?? 0;
               if (rate > 0 && !(rate in vatAccountCache)) {
                 const vatAcc = await tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: rate === 12 ? '5420' : '5410', isActive: true } });
                 vatAccountCache[rate] = vatAcc?.id ?? null;
@@ -563,9 +636,11 @@ export const POST = withGuard({
             // ── Reverse-charge (omvendt betalingspligt) output VAT account ──
             // For KEU/KUF, we need an output VAT account to record the self-assessed
             // output VAT. Try well-known numbers first, then fall back to group.
+            // H5 fix: reverse-charge detekteres på RESOLVEREDE koder (custom koder
+            // der mapper til KEU/KUF/K26/K46 via deres standardkode fanges nu op).
             let outputVatAccountId: string | null = null;
             let outputVatAccount12Id: string | null = null;
-            const hasReverseCharge = lineItems.some((li: { vatCode: string }) => REVERSE_CHARGE_CODES.has(li.vatCode));
+            const hasReverseCharge = effectiveLineItems.some((li) => REVERSE_CHARGE_CODES.has(li.vatCode as string));
             if (hasReverseCharge) {
               // Try FSR numbers first, then standard chart numbers, then any OUTPUT_VAT group
               const outputVat25 = await tx.account.findFirst({ where: { companyId: ctx.activeCompanyId!, number: { in: ['4510', '7100'] }, isActive: true } })
@@ -578,15 +653,17 @@ export const POST = withGuard({
               outputVatAccount12Id = outputVat12?.id ?? null;
             }
 
-            for (const li of lineItems) {
+            for (const li of effectiveLineItems) {
               const foreignNetAmount = Number(li.netAmount);
               if (!isFinite(foreignNetAmount)) {
                 throw new Error(`Invalid line amount: ${li.netAmount}`);
               }
 
+              // H5 fix: vatCode er allerede resolved til intern enum-kode;
+              // custom satser (li.customRate) styrer momsbeløbet.
               const vatCode = li.vatCode as VATCode;
-              const rate = VAT_RATE_MAP[li.vatCode] ?? 0;
-              const isReverseCharge = REVERSE_CHARGE_CODES.has(li.vatCode);
+              const rate = li.customRate ?? VAT_RATE_MAP[vatCode as string] ?? 0;
+              const isReverseCharge = REVERSE_CHARGE_CODES.has(vatCode as string);
               // Convert to DKK before computing VAT (VAT is always calculated on DKK)
               const netAmount = r2(foreignNetAmount * dkkMultiplier);
               const vatAmount = r2((netAmount * rate) / 100);
@@ -683,9 +760,10 @@ export const POST = withGuard({
             // Used by old clients / recurring entries that don't send lineItems.
             // Convert to DKK if foreign currency.
             const netAmount = r2(parsedAmount * dkkMultiplier);
-            const vatPct = vatPercent ?? 25;
+            // H5 fix: custom momskodes EGEN sats bruges til momsbeløbsberegning.
+            const vatPct = effectiveBodyVatRate ?? vatPercent ?? 25;
             const vatAmount = r2((netAmount * vatPct) / 100);
-            const isReverseCharge = !!(bodyVatCode && REVERSE_CHARGE_CODES.has(bodyVatCode));
+            const isReverseCharge = !!(effectiveBodyVatCode && REVERSE_CHARGE_CODES.has(effectiveBodyVatCode));
             // For reverse charge: bank pays NET only (supplier adds no VAT)
             // For normal: bank pays GROSS (net + VAT)
             const grossAmount = isReverseCharge ? netAmount : r2(netAmount + vatAmount);
@@ -715,7 +793,7 @@ export const POST = withGuard({
             const absVat = Math.abs(vatAmount);
             const absGross = Math.abs(grossAmount);
 
-            const solAVatCode: VATCode = bodyVatCode as VATCode || (vatPct === 25 ? 'K25' : vatPct === 12 ? 'K12' : 'K0');
+            const solAVatCode: VATCode = (effectiveBodyVatCode as VATCode | null) || (vatPct === 25 ? 'K25' : vatPct === 12 ? 'K12' : 'K0');
 
             // For 0% VAT, append VAT info to the expense line description
             const solAZeroVatSuffix = absVat === 0 && solAVatCode && solAVatCode !== 'NONE' ? ' – Moms 0%' : '';
@@ -836,7 +914,21 @@ export const POST = withGuard({
       ctx.id,
       'Transaction',
       transaction.id,
-      { type: txType, date, amount: parsedAmount, description, vatPercent, receiptImage, accountId, projectId: effectiveProjectId, documentType: isPurchaseCreditNote ? 'PURCHASE_CREDIT_NOTE' : null, originalTransactionId: resolvedOriginalTransactionId },
+      {
+        type: txType,
+        date,
+        amount: parsedAmount,
+        description,
+        vatPercent,
+        receiptImage,
+        accountId,
+        projectId: effectiveProjectId,
+        documentType: isPurchaseCreditNote ? 'PURCHASE_CREDIT_NOTE' : null,
+        originalTransactionId: resolvedOriginalTransactionId,
+        // H5 fix: custom momskoder der blev resolved ved bogføring — gør
+        // udbytterens valg (f.eks. "K23" → intern K25, sats 5%) sporbar.
+        ...(customVatAudit.length > 0 ? { customVatCodesUsed: customVatAudit } : {}),
+      },
       requestMetadata(request),
       ctx.activeCompanyId
     );

@@ -7,6 +7,10 @@ import { tenantFilter, Permission } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
 import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
 import { notifyDataChanges } from '@/lib/notify-data-change';
+// H6 fix (Erhvervsstyrelsen kolonne H, Bilag 1, 3, b): custom salgs-momskoder
+// (f.eks. "S07") skal kunne vælges ved salg og posteres korrekt. Resolvers
+// til intern enum-kode ved JE-oprettelse så Prisma-enum-validering ikke fejler.
+import { resolveVatCodesForLines } from '@/lib/vat-resolve';
 
 // GET /api/invoices/[id] - Get a specific invoice
 export const GET = withGuard(
@@ -157,6 +161,15 @@ async function createAccrualJournalEntry(
   let totalGross = 0;
   const vatByRate: Record<number, number> = {};
 
+  // H6 fix: resolve custom momskoder på linjeposterne (f.eks. "S07") til
+  // interne enum-koder FØR JE-linjerne bygges. Momsmængden kommer fra
+  // linjens vatPercent (sæt af UI med den custom sats), så beløbene er
+  // korrekte; kun den gemte KODE normaliseres til intern repræsentation.
+  const vatResolutions = await resolveVatCodesForLines(
+    effectiveCompanyId(ctx),
+    lineItems.map((item) => item.vatCode),
+  );
+
   for (const item of lineItems) {
     if (!item.description.trim() || item.unitPrice <= 0) continue;
     const netAmount = Number(item.quantity) * Number(item.unitPrice);
@@ -178,8 +191,16 @@ async function createAccrualJournalEntry(
     // lineItems predate the vatCode field fall back to null (no badge).
     const revenueAccountId = item.accountId || defaultRevenueAccount?.id;
     if (revenueAccountId) {
+      // H6 fix: custom koder resolves til intern enum-kode; ukendte koder
+      // logges og gemmes som null i stedet for at crashe Prisma-valideringen.
+      const resolvedVat = vatResolutions.get(item.vatCode ?? '');
+      if (item.vatCode && item.vatCode !== 'NONE' && !resolvedVat) {
+        logger.warn(
+          `[createAccrualJournalEntry] Unknown VAT code "${item.vatCode}" on line "${item.description}" for ${existing.invoiceNumber} — line booked without VAT code.`
+        );
+      }
       const lineVatCode =
-        item.vatCode && item.vatCode !== 'NONE' ? item.vatCode : null;
+        resolvedVat?.stored ?? null;
       jeLines.push({
         accountId: revenueAccountId,
         debit: 0,

@@ -2878,6 +2878,12 @@ export function InvoicesPage({ user, initialView, onInitialViewConsumed }: Invoi
                           updateLineItem(index, 'vatCode', code);
                           updateLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
                         }}
+                        // H6 fix: custom momskoders EGEN sats bruges til
+                        // vatPercent (custom koder findes ikke i VAT_RATE_MAP).
+                        onVatCodeResolved={({ code, rate }) => {
+                          updateLineItem(index, 'vatCode', code);
+                          updateLineItem(index, 'vatPercent', rate);
+                        }}
                         direction="output"
                         triggerClassName="h-10 w-full bg-white dark:bg-white/5"
                       />

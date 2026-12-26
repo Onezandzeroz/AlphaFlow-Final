@@ -50,14 +50,28 @@
 export async function register(): Promise<void> {
   // Only start background services in the Node.js runtime.
   // The Edge runtime cannot use node-cron, fs, prisma, etc.
-  if (process.env.NEXT_RUNTIME !== 'nodejs') {
-    return;
-  }
+  //
+  // STRUCTURE NOTE (Edge-bundle safety): the Node-only graph is imported
+  // INSIDE the NEXT_RUNTIME==='nodejs' branch (not after an early return).
+  // NEXT_RUNTIME is statically replaced at compile time, so bundlers can
+  // dead-code-eliminate the ENTIRE branch for the Edge bundle — otherwise
+  // the Edge variant compiles the pg/archiver graph and fails on node
+  // builtins (fs/path/stream).
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    // Operator override: ALPHAFLOW_SKIP_INSTRUMENTATION=1 skipper ALLE
+    // baggrundsservices (samme mønster som DISABLE_*-variablerne nedenfor,
+    // men til én samlet kontakt). Bruges i begrænsede sandboxes/dev-miljøer
+    // hvor scheduler-grafen (pg/archiver/node-cron) ikke kan bundles eller
+    // databasen ikke er tilgængelig — appen serverer stadig requests normalt.
+    if (process.env.ALPHAFLOW_SKIP_INSTRUMENTATION === '1') {
+      console.log('[INSTRUMENTATION] ALPHAFLOW_SKIP_INSTRUMENTATION=1 — skipping background services');
+      return;
+    }
 
-  try {
-    // Dynamic imports — including logger — so Node-only modules are NOT
-    // statically pulled into the Edge instrumentation bundle.
-    const { logger } = await import('@/lib/logger');
+    try {
+      // Dynamic imports — including logger — so Node-only modules are NOT
+      // statically pulled into the Edge instrumentation bundle.
+      const { logger } = await import('@/lib/logger');
 
     // ─── Immutability Guard (runs FIRST) ─────────────────────────────
     // Verifies the PostgreSQL triggers enforcing Bogføringsloven §10-12 are
@@ -105,37 +119,36 @@ export async function register(): Promise<void> {
     startSproomInboxScheduler();
     startSproomOutboxScheduler();
     logger.info('[INSTRUMENTATION] Background services initialized successfully');
-  } catch (error) {
-    // Never let instrumentation failure crash the server boot. Background
-    // services are important but not critical to serving requests — the
-    // app should still start and respond to users.
-    console.error('[INSTRUMENTATION] Failed to initialize background services:', error);
+    } catch (error) {
+      // Never let instrumentation failure crash the server boot. Background
+      // services are important but not critical to serving requests — the
+      // app should still start and respond to users.
+      console.error('[INSTRUMENTATION] Failed to initialize background services:', error);
+    }
   }
 }
 
 export async function unregister(): Promise<void> {
-  if (process.env.NEXT_RUNTIME !== 'nodejs') {
-    return;
-  }
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    try {
+      const { logger } = await import('@/lib/logger');
+      const { stopBackupScheduler } = await import('@/lib/backup-scheduler');
+      const { stopRecurringScheduler } = await import('@/lib/recurring-scheduler');
+      const { stopBillingScheduler } = await import('@/lib/billing-scheduler');
+      const { stopLogMonitorScheduler } = await import('@/lib/log-monitor-scheduler');
+      const { stopSproomInboxScheduler } = await import('@/lib/sproom-inbox-scheduler');
+      const { stopSproomOutboxScheduler } = await import('@/lib/sproom-outbox-scheduler');
 
-  try {
-    const { logger } = await import('@/lib/logger');
-    const { stopBackupScheduler } = await import('@/lib/backup-scheduler');
-    const { stopRecurringScheduler } = await import('@/lib/recurring-scheduler');
-    const { stopBillingScheduler } = await import('@/lib/billing-scheduler');
-    const { stopLogMonitorScheduler } = await import('@/lib/log-monitor-scheduler');
-    const { stopSproomInboxScheduler } = await import('@/lib/sproom-inbox-scheduler');
-    const { stopSproomOutboxScheduler } = await import('@/lib/sproom-outbox-scheduler');
-
-    logger.info('[INSTRUMENTATION] Server shutting down — stopping background services');
-    stopBackupScheduler();
-    stopRecurringScheduler();
-    stopBillingScheduler();
-    stopLogMonitorScheduler();
-    stopSproomInboxScheduler();
-    stopSproomOutboxScheduler();
-  } catch (error) {
-    // Best-effort cleanup — never let unregister throw during shutdown.
-    console.error('[INSTRUMENTATION] Error during unregister:', error);
+      logger.info('[INSTRUMENTATION] Server shutting down — stopping background services');
+      stopBackupScheduler();
+      stopRecurringScheduler();
+      stopBillingScheduler();
+      stopLogMonitorScheduler();
+      stopSproomInboxScheduler();
+      stopSproomOutboxScheduler();
+    } catch (error) {
+      // Best-effort cleanup — never let unregister throw during shutdown.
+      console.error('[INSTRUMENTATION] Error during unregister:', error);
+    }
   }
 }

@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { auditUpdate, auditCancel, requestMetadata } from '@/lib/audit';
-import { VATCode } from '@prisma/client';
 import { logger } from '@/lib/logger';
 import { tenantFilter, Permission } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
 import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
 import { notifyDataChanges } from '@/lib/notify-data-change';
 import { sealJournalEntry, findClosedFiscalPeriod } from '@/lib/journal-hash-chain';
+// H2 + H7 fix (Erhvervsstyrelsen kolonne H): samme normalisering ved
+// redigering som ved oprettelse — valutaomregning til DKK + momskode-
+// resolution (inkl. brugerdefinerede koder) med balancevalidering.
+import { normaliseJournalEntryInput } from '@/lib/journal-entry-input';
+// H4 fix (BEK 811): server-side initialer-fallback (ALDRIG virksomhedsnavnet).
+import { deriveInitials } from '@/lib/user-initials';
 
 // GET - Get a single journal entry with lines
 export const GET = withGuard(
@@ -37,7 +42,18 @@ export const GET = withGuard(
         return NextResponse.json({ error: 'Journal entry not found' }, { status: 404 });
       }
 
-      return NextResponse.json({ journalEntry: entry });
+      // ── H4 fix (BEK 811): systemtildelte initialer (server-side fallback) ──
+      const entryWithInitials = entry.user
+        ? {
+            ...entry,
+            user: {
+              ...entry.user,
+              initials: entry.user.initials || deriveInitials(entry.user.displayName, entry.user.email),
+            },
+          }
+        : entry;
+
+      return NextResponse.json({ journalEntry: entryWithInitials });
     } catch (error) {
       logger.error('Get journal entry error:', error);
       return NextResponse.json(
@@ -56,6 +72,15 @@ export const PUT = withGuard(
       const { id } = await context.params as { id: string };
       const body = await request.json();
       const { date, description, reference, status, lines, currency, exchangeRate } = body;
+
+      // Holders for the normalisation result (only set when lines are sent).
+      type NormalisedSuccess = Extract<Awaited<ReturnType<typeof normaliseJournalEntryInput>>, { ok: true }>;
+      let normalisedLines: NormalisedSuccess['lines'] = [];
+      let normalisedAudit: NormalisedSuccess | null = null;
+
+      // Update data is built up-front so the lines-normalisation block below
+      // can write currency/exchangeRate onto it before the field updates.
+      const updateData: Record<string, unknown> = {};
 
       // demo filter now included in tenantFilter
       const existing = await db.journalEntry.findFirst({
@@ -125,30 +150,44 @@ export const PUT = withGuard(
           );
         }
 
-        // Re-validate double-entry balance
-        const totalDebit = lines.reduce((sum: number, l: { debit: number }) => sum + l.debit, 0);
-        const totalCredit = lines.reduce((sum: number, l: { credit: number }) => sum + l.credit, 0);
-
-        if (Math.abs(totalDebit - totalCredit) > 0.005) {
-          return NextResponse.json(
-            { error: `Journal entry is not balanced. Total debit: ${totalDebit}, Total credit: ${totalCredit}` },
-            { status: 400 }
-          );
+        // ─── H2 + H7 normalisering (valutaomregning + momskoder) ───
+        // Samme mønster som POST: balance valideres i indtastet valuta,
+        // linjerne konverteres til DKK med kursen, og momskoder (inkl.
+        // brugerdefinerede) resolves til interne koder.
+        const normalised = await normaliseJournalEntryInput({
+          companyId: existing.companyId,
+          lines: lines,
+          currency: currency !== undefined ? currency : existing.currency,
+          exchangeRate:
+            exchangeRate !== undefined
+              ? exchangeRate
+              : existing.exchangeRate
+                ? Number(existing.exchangeRate)
+                : null,
+        });
+        if (!normalised.ok) {
+          return NextResponse.json({ error: normalised.error }, { status: 400 });
         }
+
+        // Gem de konverterede linjer + valuta/kurs på opdateringen.
+        normalisedLines = normalised.lines;
+        updateData.currency = normalised.currency;
+        updateData.exchangeRate = normalised.exchangeRate;
+        normalisedAudit = normalised;
       }
 
-      // Build update data
-      const updateData: Record<string, unknown> = {};
+      // Build update data (fields other than currency/exchangeRate — those are
+      // set by the normalisation block above when lines are sent).
       if (date !== undefined) updateData.date = new Date(date);
       if (description !== undefined) updateData.description = description;
       if (reference !== undefined) updateData.reference = reference || null;
       if (status !== undefined) updateData.status = status;
 
-      // ─── Foreign currency (only applied when explicitly provided) ───
-      // DKK never carries an exchange rate — clear it whenever currency is
-      // either omitted/empty or set to DKK. Any other currency requires a
-      // numeric exchangeRate (foreign→DKK).
-      if (currency !== undefined) {
+      // ─── Foreign currency ───
+      // (H2 fix) Valuta/kurs sættes AF normaliseringen når linjer er sendt.
+      // Når KUN currency ændres uden linjer (sjældent — UI sender altid
+      // begge), beholdes beløbene som de er, men kursen nulstilles for DKK:
+      if (currency !== undefined && !(lines && Array.isArray(lines))) {
         const normalisedCurrency = typeof currency === 'string' && currency ? currency : 'DKK';
         updateData.currency = normalisedCurrency;
         if (normalisedCurrency === 'DKK') {
@@ -200,20 +239,21 @@ export const PUT = withGuard(
         }
 
         // If lines are provided, replace all lines (delete old, create new)
-        if (lines && Array.isArray(lines)) {
+        // with the normalised (DKK-converted, VAT-resolved) lines.
+        if (lines && Array.isArray(lines) && normalisedLines.length > 0) {
           await tx.journalEntryLine.deleteMany({
             where: { journalEntryId: id },
           });
 
           await tx.journalEntryLine.createMany({
-            data: lines.map((l: { accountId: string; debit: number; credit: number; description?: string; vatCode?: string }) => ({
+            data: normalisedLines.map((l) => ({
               journalEntryId: id,
               companyId: existing.companyId,
               accountId: l.accountId,
               debit: l.debit,
               credit: l.credit,
-              description: l.description || null,
-              vatCode: (l.vatCode as VATCode | undefined) ?? null,
+              description: l.description,
+              vatCode: l.vatCode,
             })),
           });
         }
@@ -244,7 +284,24 @@ export const PUT = withGuard(
         'JournalEntry',
         id,
         { date: existing.date, description: existing.description, reference: existing.reference, status: existing.status, lineCount: existing.lines.length, voucherNumber: existing.voucherNumber },
-        { ...updateData, lineCount: lines ? lines.length : existing.lines.length, voucherNumber: entry.voucherNumber },
+        {
+          ...updateData,
+          lineCount: lines ? lines.length : existing.lines.length,
+          voucherNumber: entry.voucherNumber,
+          // H2 fix: indtastede vs. konverterede beløb i audit, så omregningen
+          // kan følges i revisionsloggen.
+          ...(normalisedAudit
+            ? {
+                enteredTotalDebit: normalisedAudit.enteredTotalDebit,
+                enteredTotalCredit: normalisedAudit.enteredTotalCredit,
+                dkkTotalDebit: normalisedAudit.dkkTotalDebit,
+                dkkTotalCredit: normalisedAudit.dkkTotalCredit,
+                ...(normalisedAudit.customVatCodesUsed.length > 0
+                  ? { customVatCodesUsed: normalisedAudit.customVatCodesUsed }
+                  : {}),
+              }
+            : {}),
+        },
         requestMetadata(request),
         ctx.activeCompanyId
       );

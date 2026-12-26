@@ -46,7 +46,7 @@ import { ProjectSelector } from '@/components/projects/project-selector';
 import { useDraftSync } from '@/hooks/use-draft-sync';
 import { useWarnOnUnsaved } from '@/hooks/use-warn-unsaved';
 import { ClearFormButton } from '@/components/ui/clear-form-button';
-import { VATCodeSelect } from '@/components/shared/vat-code-select';
+import { VATCodeSelect, loadCustomVatCodes } from '@/components/shared/vat-code-select';
 import { VAT_RATE_MAP, REVERSE_CHARGE_CODES } from '@/lib/vat-codes';
 import {
   Popover,
@@ -201,6 +201,28 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
 
   const [vatPercent, setVatPercent] = useState('25');
   const [vatCode, setVatCode] = useState('K25');
+
+  // H5 fix (Erhvervsstyrelsen kolonne H): virksomhedens EGENE momskoder
+  // (CustomVatCode) findes ikke i den statiske VAT_RATE_MAP — indlæs dem så
+  // formens forhåndsvisning beregner moms med den korrekte (custom) sats.
+  const [customVatRateMap, setCustomVatRateMap] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let cancelled = false;
+    loadCustomVatCodes().then((codes) => {
+      if (!cancelled) {
+        const map: Record<string, number> = {};
+        for (const c of codes) {
+          if (c.isActive) map[c.code] = c.rate;
+        }
+        setCustomVatRateMap(map);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  /** Effektiv sats for en momskode — custom koder slår den statiske map. */
+  const effectiveVatRate = (code: string): number => customVatRateMap[code] ?? VAT_RATE_MAP[code] ?? 0;
 
   // Reverse-charge: supplier doesn't add VAT, so "inkl. moms" toggle is forced off
   const isReverseCharge = REVERSE_CHARGE_CODES.has(vatCode);
@@ -664,7 +686,8 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
       if (!acc) missingAccount = true;
 
       const net = r2(item.quantity * item.unitPrice);
-      const rate = VAT_RATE_MAP[item.vatCode] ?? 0;
+      // H5 fix: custom momskoders egen sats bruges i forhåndsvisningen.
+      const rate = effectiveVatRate(item.vatCode);
       const vat = r2((net * rate) / 100);
       const isReverseCharge = REVERSE_CHARGE_CODES.has(item.vatCode);
       const isNegative = net < 0;
@@ -1827,6 +1850,12 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
             setVatCode(code);
             setVatPercent(String(VAT_RATE_MAP[code] ?? 0));
           }}
+          // H5 fix: custom momskoders EGEN sats bruges (custom koder findes
+          // ikke i den statiske VAT_RATE_MAP).
+          onVatCodeResolved={({ code, rate }) => {
+            setVatCode(code);
+            setVatPercent(String(rate));
+          }}
           direction="input"
           disabled={isLoading}
           triggerClassName="bg-gray-50 dark:bg-white/5"
@@ -2195,6 +2224,12 @@ export function AddTransactionForm({ onSuccess, preloadedReceiptFile, onPreloade
                   onValueChange={(code) => {
                     updatePurchaseLineItem(index, 'vatCode', code);
                     updatePurchaseLineItem(index, 'vatPercent', VAT_RATE_MAP[code] ?? 0);
+                  }}
+                  // H5 fix: custom momskoders EGEN sats bruges til linjens
+                  // vatPercent (custom koder findes ikke i VAT_RATE_MAP).
+                  onVatCodeResolved={({ code, rate }) => {
+                    updatePurchaseLineItem(index, 'vatCode', code);
+                    updatePurchaseLineItem(index, 'vatPercent', rate);
                   }}
                   direction="input"
                   triggerClassName="h-10 w-full bg-white dark:bg-white/5"

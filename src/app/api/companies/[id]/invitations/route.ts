@@ -8,6 +8,8 @@ import { logger } from '@/lib/logger';
 import crypto from 'crypto';
 import { auditCreate, requestMetadata } from '@/lib/audit';
 import { getSeatCap, type PlanTier } from '@/lib/plan-features';
+// H4 fix (BEK 811): systemet tildeler initialer automatisk ved brugeroprettelse.
+import { deriveInitials } from '@/lib/user-initials';
 
 /** Generate a readable 12-char password: mix of upper, lower, digits */
 function generateInvitePassword(): string {
@@ -137,6 +139,8 @@ export const POST = withGuard(guard.POST!, async (request, ctx, context) => {
           password: hashedPw,
           emailVerified: true, // Invited users are pre-verified (they received the email)
           emailVerifiedAt: new Date(),
+          // H4 fix (BEK 811): systemet tildeler initialer automatisk.
+          initials: deriveInitials(undefined, normalizedEmail),
         },
       });
 

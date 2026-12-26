@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { auditCreate, requestMetadata } from '@/lib/audit';
-import { JournalEntryStatus, VATCode } from '@prisma/client';
+import { JournalEntryStatus } from '@prisma/client';
 import { logger } from '@/lib/logger';
 import { tenantFilter, Permission } from '@/lib/rbac';
 import { withGuard } from '@/lib/route-guard';
@@ -10,6 +10,14 @@ import { assignVoucherNumberIfPosted } from '@/lib/voucher-number';
 import { notifyDataChanges } from '@/lib/notify-data-change';
 import { sealJournalEntry, findClosedFiscalPeriod } from '@/lib/journal-hash-chain';
 import { checkCreditNoteSettlement } from '@/lib/credit-note-settlement';
+// H2 + H7 fix (Erhvervsstyrelsen kolonne H): fælles normalisering af
+// indkommende journalposter — valutaomregning til DKK på ALLE linjer
+// (tidligere gemtes de indtastede beløb RAW) + momskode-resolution
+// (intern eller brugerdefineret kode) med balancevalidering.
+import { normaliseJournalEntryInput } from '@/lib/journal-entry-input';
+// H4 fix (BEK 811): server-side initialer-fallback — brugere uden persisterede
+// initialer får en beregnet identifikator (ALDRIG virksomhedsnavnet).
+import { deriveInitials } from '@/lib/user-initials';
 
 // GET - List journal entries for the authenticated user
 export const GET = withGuard(
@@ -142,7 +150,24 @@ export const GET = withGuard(
         };
       });
 
-      return NextResponse.json({ journalEntries: entriesWithPaymentStatus });
+      // ── H4 fix (BEK 811): systemtildelte initialer ──
+      // Brugere uden persisterede initialer får en server-side beregnet
+      // identifikator (displayName → JM, ellers e-mail → JES). businessName
+      // (virksomhedsnavnet) returneres stadig til UI'et men bruges ALDRIG
+      // som "Bogført af"-identifikator.
+      const entriesWithInitials = entriesWithPaymentStatus.map((entry) => {
+        if (!entry.user) return entry;
+        const user = entry.user;
+        return {
+          ...entry,
+          user: {
+            ...user,
+            initials: user.initials || deriveInitials(user.displayName, user.email),
+          },
+        };
+      });
+
+      return NextResponse.json({ journalEntries: entriesWithInitials });
     } catch (error) {
       logger.error('List journal entries error:', error);
       return NextResponse.json(
@@ -197,8 +222,23 @@ export const POST = withGuard(
         }
       }
 
+      // ─── H2 + H7 normalisering (valutaomregning + momskoder) ───
+      // Konverterer alle linjer til DKK med transaktionsdagens kurs, resolver
+      // momskoder (inkl. brugerdefinerede K23/S07-type koder) og validerer
+      // balance i indtastet valuta. Ved fejl returneres 400 med brugervendt
+      // besked — ved success gemmes ALTID DKK-beløb på linjerne.
+      const normalised = await normaliseJournalEntryInput({
+        companyId: ctx.activeCompanyId!,
+        lines: lines,
+        currency,
+        exchangeRate,
+      });
+      if (!normalised.ok) {
+        return NextResponse.json({ error: normalised.error }, { status: 400 });
+      }
+
       // Verify all referenced accounts exist and belong to the user
-      const accountIds = [...new Set(lines.map((l: { accountId: string }) => l.accountId))];
+      const accountIds = [...new Set(normalised.lines.map((l) => l.accountId))];
       const accounts = await db.account.findMany({
         where: {
           id: { in: accountIds },
@@ -217,8 +257,10 @@ export const POST = withGuard(
       }
 
       // Validate double-entry balance: total debit === total credit
-      const totalDebit = lines.reduce((sum: number, l: { debit: number }) => sum + l.debit, 0);
-      const totalCredit = lines.reduce((sum: number, l: { credit: number }) => sum + l.credit, 0);
+      // (i indtastet valuta — allerede valideret i normaliseJournalEntryInput;
+      // her kun som defensiv dobbelttjek på de konverterede DKK-beløb.)
+      const totalDebit = normalised.dkkTotalDebit;
+      const totalCredit = normalised.dkkTotalCredit;
 
       // Use a small epsilon for floating-point comparison
       if (Math.abs(totalDebit - totalCredit) > 0.005) {
@@ -255,15 +297,11 @@ export const POST = withGuard(
       }
 
       // ─── Foreign currency normalisation ───────────────────────────────
-      // DKK is the default and never carries an exchange rate. For any other
-      // currency, the caller MUST supply a numeric exchangeRate (foreign→DKK).
-      // We coerce to a Decimal-compatible number; the Prisma column is
-      // Decimal(12,6) so we round to 6 decimals.
-      const normalisedCurrency = typeof currency === 'string' && currency ? currency : 'DKK';
-      const normalisedExchangeRate =
-        normalisedCurrency !== 'DKK' && exchangeRate !== undefined && exchangeRate !== null && exchangeRate !== ''
-          ? Number(exchangeRate)
-          : null;
+      // (H2 fix) normaliseJournalEntryInput har konverteret ALLE linjer til
+      // DKK med transaktionsdagens kurs. Gem kurs + valuta på JournalEntry
+      // for sporbarhed og visning — beløbene på linjerne er altid DKK.
+      const normalisedCurrency = normalised.currency;
+      const normalisedExchangeRate = normalised.exchangeRate;
 
       // Create journal entry inside a transaction to support atomic voucher number assignment
       const entry = await db.$transaction(async (tx) => {
@@ -278,16 +316,16 @@ export const POST = withGuard(
             currency: normalisedCurrency,
             exchangeRate: normalisedExchangeRate,
             lines: {
-              create: lines.map((l: { accountId: string; debit: number; credit: number; description?: string; vatCode?: string; projectId?: string }) => ({
+              create: normalised.lines.map((l) => ({
                 companyId: ctx.activeCompanyId!,
                 accountId: l.accountId,
                 debit: l.debit,
                 credit: l.credit,
-                description: l.description || null,
-                vatCode: (l.vatCode as VATCode | undefined) ?? null,
+                description: l.description,
+                vatCode: l.vatCode,
                 // Scalar syntax (matching accountId above) — Prisma v6
                 // requires consistent syntax within a nested create.
-                projectId: l.projectId ?? null,
+                projectId: l.projectId,
               })),
             },
           },
@@ -338,7 +376,17 @@ export const POST = withGuard(
           status: entryStatus,
           currency: normalisedCurrency,
           exchangeRate: normalisedExchangeRate,
-          lineCount: lines.length,
+          // H2 fix: audit indeholder både indtastede og konverterede beløb,
+          // så omregningen kan følges i revisionsloggen.
+          enteredTotalDebit: normalised.enteredTotalDebit,
+          enteredTotalCredit: normalised.enteredTotalCredit,
+          dkkTotalDebit: normalised.dkkTotalDebit,
+          dkkTotalCredit: normalised.dkkTotalCredit,
+          lineCount: normalised.lines.length,
+          // H7 fix: custom momskoder der blev resolved ved bogføring.
+          ...(normalised.customVatCodesUsed.length > 0
+            ? { customVatCodesUsed: normalised.customVatCodesUsed }
+            : {}),
           totalDebit,
           totalCredit,
         },

@@ -26,6 +26,7 @@ import { withGuard } from '@/lib/route-guard';
 import { VAT_RATE_MAP, OUTPUT_VAT_CODES, INPUT_VAT_CODES } from '@/lib/vat-utils';
 import { getMappedSaftVatCodes, getSaftVatCode } from '@/lib/saft-vat-codes';
 import { STANDARDKONTOPLAN_VERSION } from '@/lib/official-standard-chart';
+import { generateVoucherNumber } from '@/lib/voucher-number';
 
 // ─── SAF-T v2.1 Constants ────────────────────────────────────────────
 
@@ -152,6 +153,62 @@ export const GET = withGuard(
       logger.info(
         `[SAF-T Export] Fetched ${journalEntries.length} journal entries for period ${month || 'custom'}`,
       );
+
+      // ── H9 fix (Erhvervsstyrelsen kolonne H, Bilag 2, 6, a) ─────────────
+      // "Alle registreringer skal have et bilagsnummer" (bogføringsloven §9)
+      // — SAF-T-eksporten må ALDRIG springe poster uden bilagsnummer over.
+      //
+      // Tidligere blev POSTED poster uden voucherNumber stille skippet i
+      // transaktions-løkken. Nu håndhæves garantien i stedet:
+      //   (a) POSTED poster uden voucherNumber og uden hash-sealing (legacy
+      //       data) er mutable — de får tildelt et fortløbende bilagsnummer
+      //       her, før filen genereres. Eksporten indeholder dermed alle
+      //       registreringer.
+      //   (b) POSTED + sealed poster uden voucherNumber er en hash-chain
+      //       anomali (voucherNumber indgår i den kanoniske hash) — da en
+      //       reparation ville bryde kæden, afbrydes eksporten med en
+      //       tydelig fejl i stedet for at producere en ufuldstændig fil.
+      const missingVoucherEntries = journalEntries.filter((e) => !e.voucherNumber);
+      if (missingVoucherEntries.length > 0) {
+        const sealedWithoutVoucher = missingVoucherEntries.filter((e) => e.recordHash);
+        if (sealedWithoutVoucher.length > 0) {
+          logger.error('[SAF-T Export] Sealed POSTED entries without voucherNumber — export blocked', {
+            companyId: ctx.activeCompanyId,
+            entryIds: sealedWithoutVoucher.map((e) => e.id),
+          });
+          return NextResponse.json(
+            {
+              error:
+                'Kan ikke eksportere: POSTED posteringer uden bilagsnummer er forseglede i hash-kæden og kan ikke repareres automatisk. Kontakt support. / Cannot export: sealed POSTED entries without a voucher number were found. Export is blocked rather than silently omitting them.',
+              entryIds: sealedWithoutVoucher.map((e) => e.id),
+            },
+            { status: 422 }
+          );
+        }
+
+        // (a) Repair pass — assign sequential voucher numbers to unsealed
+        // legacy entries inside a single transaction.
+        const repaired = await db.$transaction(async (tx) => {
+          const repairedRefs: Array<{ id: string; voucherNumber: string }> = [];
+          for (const entry of missingVoucherEntries) {
+            const voucherNumber = await generateVoucherNumber(tx, ctx.activeCompanyId!);
+            await tx.journalEntry.update({
+              where: { id: entry.id },
+              data: { voucherNumber },
+            });
+            repairedRefs.push({ id: entry.id, voucherNumber });
+            entry.voucherNumber = voucherNumber; // muter det in-memory objekt så løkken nedenfor ser nummeret
+          }
+          return repairedRefs;
+        });
+
+        if (repaired.length > 0) {
+          logger.warn(
+            `[SAF-T Export] Repaired ${repaired.length} POSTED entries missing bilagsnummer (assigned sequential voucher numbers before export)`,
+            { companyId: ctx.activeCompanyId, repaired }
+          );
+        }
+      }
 
       // ── Calculate VAT totals from journal entry lines ──
       const vatCodeMap = new Map<string, { debitTotal: number; creditTotal: number }>();
@@ -556,13 +613,13 @@ export const GET = withGuard(
         // it IS the bilagsnummer AND the transaktionsnummer (same value, see
         // Bilag-04 §2.5(c.1)).
         //
-        // CRITICAL: voucherNumber must be present for all POSTED entries (assigned
-        // atomically at the DRAFT→POSTED transition). If it's NULL, the entry is
-        // in an inconsistent state — skip it rather than emit a 25-char cuid that
-        // would exceed SystemID's 18-char limit (SAFshorttextType) and break XSD
-        // validation.
+        // CRITICAL (H9 fix): voucherNumber must be present for all POSTED entries.
+        // Since the voucher-repair pass above, every POSTED entry in the export
+        // scope is guaranteed a bilagsnummer — a hit here is an unreproducible
+        // concurrent-write anomaly, so we log it as an ERROR (never silently
+        // swallow it — every registration must carry a voucher number, §9).
         if (!entry.voucherNumber) {
-          logger.warn('[SAF-T] Skipping POSTED entry without voucherNumber', {
+          logger.error('[SAF-T] POSTED entry WITHOUT voucherNumber reached export loop — repair pass missed it', {
             entryId: entry.id,
             companyId: ctx.activeCompanyId,
           });
